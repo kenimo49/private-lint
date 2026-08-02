@@ -32,6 +32,8 @@ $EDITOR ~/.config/private-lint/patterns
 
 # 2. 対象repoにフックを導入（既存hookがあれば追記共存、冪等）
 ./private-lint install ~/repos/<repo>
+# hook本体を更新したい既存導入repoは --refresh で最新内容に置き換え（マーカー外の行は保全）
+./private-lint install --refresh ~/repos/<repo>
 
 # 3. 公開repoならmodeをblockに
 echo "mode=block" > ~/repos/<repo>/.privatelintrc
@@ -46,6 +48,7 @@ cd ~/repos/<repo> && git add .privatelintrc && git commit -m "chore: private-lin
 ./private-lint install-template               # デフォルトは ~/.git-templates/private-lint
 ./private-lint install-template <dir>         # 場所を指定
 ./private-lint install-template <dir> --force # init.templateDir が別の値の時に上書き
+./private-lint install-template <dir> --refresh # 既存template hookのマーカーブロックを最新内容に置き換え
 ```
 
 挙動:
@@ -62,16 +65,18 @@ cd ~/repos/<repo> && git add .privatelintrc && git commit -m "chore: private-lin
 - **pre-commit**: staged差分の追加行 + stagedファイル名（画像ファイル名に実名が入るケース対応）
 - **commit-msg**: コミットメッセージ本文の各行（`git commit -m "<実名を含む文>"` を止める）。`#` 始まりの git コメント行は対象外
 - **pre-push**: push対象コミット範囲の差分 + ファイル名。新規ブランチは `--not --remotes` でリモート未到達コミット全体
+- **pre-push (push-dest)**: push先の remote 名と URL 自体もヒット判定（契約先名がrepo名に入ったままpublic公開された事故の再発防止）。手動実行は `./private-lint check --push-dest <remote-name> <remote-url>`
 - 照合は大文字小文字無視のERE。パターン未設定マシンでは静かに素通し（hookを壊さない）
 
 ## 使い方
 
 ```bash
-./private-lint check --staged            # pre-commit相当を手動実行
-./private-lint check --range A..B        # 範囲検査
-./private-lint check --message <file>    # commit-msg相当を手動実行
-./private-lint status [<repo>]           # 有効mode・hook導入状態・パターン数
-PRIVATE_LINT=off git commit ...          # 一時無効化（--no-verifyでも可）
+./private-lint check --staged                       # pre-commit相当を手動実行
+./private-lint check --range A..B                   # 範囲検査
+./private-lint check --message <file>               # commit-msg相当を手動実行
+./private-lint check --push-dest <name> <url>       # push先 remote 名/URL の検査 (pre-push 先頭で自動実行)
+./private-lint status [<repo>]                      # 有効mode・hook導入状態・パターン数
+PRIVATE_LINT=off git commit ...                     # 一時無効化（--no-verifyでも可）
 ```
 
 ## テスト

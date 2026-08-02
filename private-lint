@@ -11,8 +11,11 @@
 #   private-lint check --staged                # staged 差分の追加行+ファイル名を検査 (pre-commit)
 #   private-lint check --range A..B            # コミット範囲の差分を検査 (pre-push)
 #   private-lint check --message <file>        # コミットメッセージファイルを検査 (commit-msg)
-#   private-lint install [<repo-path>]         # pre-commit / commit-msg / pre-push hook を導入 (既存hookは追記共存)
-#   private-lint install-template [<dir>] [--force]
+#   private-lint check --push-dest <name> <url># push先 remote 名/URL を検査 (pre-push 先頭)
+#   private-lint install [--refresh] [<repo-path>]
+#                                              # pre-commit / commit-msg / pre-push hook を導入 (既存hookは追記共存)
+#                                              # --refresh: マーカーブロック内を最新内容で置き換え (外は保全)
+#   private-lint install-template [<dir>] [--force] [--refresh]
 #                                              # git init の templateDir に hook を仕込み、以後 clone/init に自動導入
 #   private-lint status [<repo-path>]          # このrepoでの有効モード・hook導入状態を表示
 #
@@ -133,6 +136,13 @@ message_stream() {
   fi
 }
 
+# push 先 remote 名 / URL 自体を検査対象ストリームにする (pre-push 先頭で走る)
+push_dest_stream() {
+  local remote_name="$1" remote_url="$2"
+  [ -n "$remote_name" ] && echo "(push-dest) $remote_name"
+  [ -n "$remote_url" ] && echo "(push-dest) $remote_url"
+}
+
 # 新規ブランチ push: リモートのどのブランチにも無いコミット群を log -p で流す
 new_branch_stream() {
   local sha="$1"
@@ -157,7 +167,7 @@ cmd_check() {
     exit 0
   fi
 
-  local new_branch_sha="" msg_file=""
+  local new_branch_sha="" msg_file="" push_dest_name="" push_dest_url="" push_dest_mode=0
   case "${1:-}" in
     --staged) source_desc="staged changes" ;;
     --range)  range="${2:-}"; [ -n "$range" ] || die "--range には A..B を指定"
@@ -167,7 +177,11 @@ cmd_check() {
     --message) msg_file="${2:-}"; [ -n "$msg_file" ] || die "--message にはファイルパスを指定"
               [ -f "$msg_file" ] || die "--message: $msg_file が無い"
               source_desc="commit message $msg_file" ;;
-    *) die "check には --staged / --range A..B / --new-branch SHA / --message <file> を指定" ;;
+    --push-dest) push_dest_mode=1
+              push_dest_name="${2:-}"; push_dest_url="${3:-}"
+              [ -n "$push_dest_name" ] || [ -n "$push_dest_url" ] || die "--push-dest には <remote名> <URL> を指定"
+              source_desc="push destination ${push_dest_name} ${push_dest_url}" ;;
+    *) die "check には --staged / --range A..B / --new-branch SHA / --message <file> / --push-dest <name> <url> を指定" ;;
   esac
 
   local out
@@ -177,6 +191,8 @@ cmd_check() {
     out="$(new_branch_stream "$new_branch_sha" | scan_stream)" || true
   elif [ -n "$msg_file" ]; then
     out="$(message_stream "$msg_file" | scan_stream)" || true
+  elif [ "$push_dest_mode" -eq 1 ]; then
+    out="$(push_dest_stream "$push_dest_name" "$push_dest_url" | scan_stream)" || true
   else
     out="$(staged_stream | scan_stream)" || true
   fi
@@ -198,10 +214,41 @@ cmd_check() {
 # --- hook 導入 ------------------------------------------------------------
 
 install_hook() {
-  local hooks_dir="$1" name="$2" body="$3"
+  local hooks_dir="$1" name="$2" body="$3" refresh="${4:-0}"
   local hook="$hooks_dir/$name"
   if [ -f "$hook" ] && grep -qF "$MARK_BEGIN" "$hook"; then
-    echo "  $name: 導入済み (skip)"
+    if [ "$refresh" -ne 1 ]; then
+      echo "  $name: 導入済み (skip)"
+      return 0
+    fi
+    # refresh: マーカーブロックの中身だけをその場で置き換える (位置・外側の行・実行順を保全)。
+    # マーカーが1対で begin<end の整合が取れない hook は壊さず fail する。
+    local n_b n_e l_b l_e
+    n_b="$(grep -cF "$MARK_BEGIN" "$hook")"
+    n_e="$(grep -cF "$MARK_END" "$hook")"
+    if [ "$n_b" -ne 1 ] || [ "$n_e" -ne 1 ]; then
+      die "refresh: $hook のマーカーが不正 (begin=$n_b end=$n_e)。手動で修復してから再実行してください (hookは変更していない)"
+    fi
+    l_b="$(grep -nF "$MARK_BEGIN" "$hook" | cut -d: -f1)"
+    l_e="$(grep -nF "$MARK_END" "$hook" | cut -d: -f1)"
+    if [ "$l_b" -ge "$l_e" ]; then
+      die "refresh: $hook のマーカー順序が不正 (begin行$l_b >= end行$l_e)。手動で修復してから再実行してください (hookは変更していない)"
+    fi
+    # 置換内容を組み立ててから同一ディレクトリ内の tmp → mv で原子的に置き換える。
+    # 途中失敗しても元の hook はそのまま残る。
+    local tmp bodyf
+    tmp="$hook.pl-refresh.$$"
+    bodyf="$hook.pl-body.$$"
+    printf '%s\n' "$body" > "$bodyf"
+    awk -v b="$MARK_BEGIN" -v e="$MARK_END" -v bodyfile="$bodyf" '
+      $0 == b { print; while ((getline line < bodyfile) > 0) print line; close(bodyfile); skip=1; next }
+      skip && $0 == e { print; skip=0; next }
+      !skip { print }
+    ' "$hook" > "$tmp" || { rm -f "$tmp" "$bodyf"; die "refresh: $hook の再生成に失敗 (hookは変更していない)"; }
+    rm -f "$bodyf"
+    chmod +x "$tmp"
+    mv -f "$tmp" "$hook" || { rm -f "$tmp"; die "refresh: $hook の置換に失敗"; }
+    echo "  $name: refresh 済み"
     return 0
   fi
   if [ ! -f "$hook" ]; then
@@ -218,28 +265,42 @@ install_hook() {
 
 # pre-commit / commit-msg / pre-push の本体を hooks_dir に導入する (install / install-template 共用)
 install_hooks_into() {
-  local hooks_dir="$1"
+  local hooks_dir="$1" refresh="${2:-0}"
   install_hook "$hooks_dir" "pre-commit" \
-    "\"$SELF\" check --staged || exit 1"
+    "\"$SELF\" check --staged || exit 1" "$refresh"
   install_hook "$hooks_dir" "commit-msg" \
-    "\"$SELF\" check --message \"\$1\" || exit 1"
+    "\"$SELF\" check --message \"\$1\" || exit 1" "$refresh"
+  # pre-push: gitは \$1=remote名, \$2=URL を渡す。stdinループの前にpush先自体を検査する。
   install_hook "$hooks_dir" "pre-push" \
-    "while read -r _local_ref local_sha _remote_ref remote_sha; do
+    "\"$SELF\" check --push-dest \"\${1:-}\" \"\${2:-}\" || exit 1
+while read -r _local_ref local_sha _remote_ref remote_sha; do
   [ \"\$local_sha\" = \"0000000000000000000000000000000000000000\" ] && continue
   if [ \"\$remote_sha\" = \"0000000000000000000000000000000000000000\" ]; then
     \"$SELF\" check --new-branch \"\$local_sha\" || exit 1
   else
     \"$SELF\" check --range \"\$remote_sha..\$local_sha\" || exit 1
   fi
-done"
+done" "$refresh"
 }
 
 cmd_install() {
-  local target="${1:-.}"
+  local refresh=0 target=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --refresh) refresh=1; shift ;;
+      -*) die "install: 不明なオプション $1" ;;
+      *) [ -z "$target" ] && target="$1" || die "install: 引数が多い"; shift ;;
+    esac
+  done
+  [ -z "$target" ] && target="."
   local root
   root="$(cd "$target" && git rev-parse --show-toplevel 2>/dev/null)" || die "$target は git repo ではない"
-  echo "install -> $root"
-  install_hooks_into "$root/.git/hooks"
+  if [ "$refresh" -eq 1 ]; then
+    echo "install --refresh -> $root"
+  else
+    echo "install -> $root"
+  fi
+  install_hooks_into "$root/.git/hooks" "$refresh"
   if [ ! -f "$root/.privatelintrc" ]; then
     echo "  note: .privatelintrc が無いので mode=warn で動作。公開repoなら 'mode=block' を書いてcommit推奨"
   fi
@@ -283,10 +344,11 @@ cmd_status() {
 # --- テンプレ導入 (git init.templateDir 経由の自動配布) ------------------
 
 cmd_install_template() {
-  local force=0 dir=""
+  local force=0 refresh=0 dir=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --force) force=1; shift ;;
+      --refresh) refresh=1; shift ;;
       -*) die "install-template: 不明なオプション $1" ;;
       *) [ -z "$dir" ] && dir="$1" || die "install-template: 引数が多い"; shift ;;
     esac
@@ -321,9 +383,13 @@ cmd_install_template() {
     exit 3
   fi
 
-  echo "install-template -> $dir"
+  if [ "$refresh" -eq 1 ]; then
+    echo "install-template --refresh -> $dir"
+  else
+    echo "install-template -> $dir"
+  fi
   # 既存hookがあってもマーカーブロック追記で共存する (install と同じ方式、冪等)
-  install_hooks_into "$dir/hooks"
+  install_hooks_into "$dir/hooks" "$refresh"
 
   case "$action" in
     set)
@@ -343,5 +409,5 @@ case "${1:-}" in
   install)          shift; cmd_install "$@" ;;
   install-template) shift; cmd_install_template "$@" ;;
   status)           shift; cmd_status "$@" ;;
-  *) sed -n '2,22p' "$SELF" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,23p' "$SELF" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

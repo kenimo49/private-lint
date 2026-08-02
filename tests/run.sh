@@ -343,6 +343,154 @@ else
   fail "commit-msg hook blocks amend with pattern"
 fi
 
+# --- push-dest / --refresh のテスト
+
+# 32. check --push-dest: block mode + パターンヒットURL → 非0
+cd "$(new_repo r32)"
+echo "mode=block" > .privatelintrc && git add .privatelintrc && git commit -qm rc
+if ! "$PL" check --push-dest origin "git@github.com:acme/proj-secretname.git" >/dev/null 2>&1; then
+  ok "check --push-dest blocks pattern URL in block mode"
+else
+  fail "check --push-dest blocks pattern URL in block mode"
+fi
+
+# 33. check --push-dest: warn mode で 0 + stderr 警告
+cd "$(new_repo r33)"
+# rc 無し → デフォルト warn
+err="$("$PL" check --push-dest origin "https://example.com/acme/secretname-mirror" 2>&1 >/dev/null)"; rc=$?
+if [ $rc -eq 0 ] && echo "$err" | grep -q secretname; then
+  ok "check --push-dest warns in warn mode"
+else
+  fail "check --push-dest warns in warn mode (rc=$rc)"
+fi
+
+# 34. check --push-dest: 非ヒットURLは 0 + 出力なし
+cd "$(new_repo r34)"
+echo "mode=block" > .privatelintrc && git add .privatelintrc && git commit -qm rc
+out="$("$PL" check --push-dest origin "git@github.com:acme/public-proj.git" 2>&1)"; rc=$?
+if [ $rc -eq 0 ] && [ -z "$out" ]; then
+  ok "check --push-dest passes silently on clean URL"
+else
+  fail "check --push-dest passes silently on clean URL (rc=$rc out=$out)"
+fi
+
+# 35. check --push-dest: remote 名側がヒットするケース
+cd "$(new_repo r35)"
+echo "mode=block" > .privatelintrc && git add .privatelintrc && git commit -qm rc
+if ! "$PL" check --push-dest "secretname-mirror" "git@example.com:foo/bar.git" >/dev/null 2>&1; then
+  ok "check --push-dest blocks pattern remote name"
+else
+  fail "check --push-dest blocks pattern remote name"
+fi
+
+# 36. E2E: install 済み repo からパターン URL の remote へ push すると block される
+cd "$(new_repo r36)"
+echo "mode=block" > .privatelintrc && git add .privatelintrc && git commit -qm rc
+"$PL" install . >/dev/null
+# ローカル bare repo を remote に。remote 名は clean だが URL にパターンを含める。
+bare="$TMP/bare-secretname.git"
+git init -q --bare "$bare" >/dev/null 2>&1
+git remote add origin "$bare"
+git commit --allow-empty -qm "safe"
+err="$(git push origin HEAD:refs/heads/main 2>&1)"; rc=$?
+if [ $rc -ne 0 ] && echo "$err" | grep -q secretname; then
+  ok "pre-push hook blocks push to URL with pattern"
+else
+  fail "pre-push hook blocks push to URL with pattern (rc=$rc err=$err)"
+fi
+
+# 37. install --refresh: マーカーブロックは1個、push-dest 呼び出しを含む、マーカー外の既存行は保全
+cd "$(new_repo r37)"
+# 既存 pre-push (マーカー外) を先に置く
+printf '#!/usr/bin/env bash\necho existing-prepush-line\n' > .git/hooks/pre-push
+chmod +x .git/hooks/pre-push
+# まず旧形式相当の install → その後 refresh
+"$PL" install . >/dev/null
+# 一旦、既存マーカーブロックの中身を古い内容に書き換え、refresh で最新に置換されることを模す
+grep -v "check --push-dest" .git/hooks/pre-push > .git/hooks/pre-push.t && mv .git/hooks/pre-push.t .git/hooks/pre-push
+"$PL" install . --refresh >/dev/null
+n=$(grep -c ">>> private-lint >>>" .git/hooks/pre-push)
+m=$(grep -c "<<< private-lint <<<" .git/hooks/pre-push)
+if [ "$n" -eq 1 ] && [ "$m" -eq 1 ] \
+   && grep -q "check --push-dest" .git/hooks/pre-push \
+   && grep -q "existing-prepush-line" .git/hooks/pre-push; then
+  ok "install --refresh replaces marker block, preserves outside lines"
+else
+  fail "install --refresh replaces marker block, preserves outside lines (markers=$n/$m)"
+fi
+
+# 38. install-template --refresh: 同様にマーカーブロックが1個で新内容を含む
+GC="$TMP/gc-refresh" TDIR="$TMP/tpl-refresh"
+: > "$GC"
+mkdir -p "$TDIR/hooks"
+printf '#!/bin/sh\necho tpl-existing\n' > "$TDIR/hooks/pre-push"
+chmod +x "$TDIR/hooks/pre-push"
+GIT_CONFIG_GLOBAL="$GC" "$PL" install-template "$TDIR" >/dev/null 2>&1
+# 既存の push-dest 行を潰して refresh を撃つ
+grep -v "check --push-dest" "$TDIR/hooks/pre-push" > "$TDIR/hooks/pre-push.t" && mv "$TDIR/hooks/pre-push.t" "$TDIR/hooks/pre-push"
+GIT_CONFIG_GLOBAL="$GC" "$PL" install-template "$TDIR" --refresh >/dev/null 2>&1
+n=$(grep -c ">>> private-lint >>>" "$TDIR/hooks/pre-push")
+if [ "$n" -eq 1 ] \
+   && grep -q "check --push-dest" "$TDIR/hooks/pre-push" \
+   && grep -q "tpl-existing" "$TDIR/hooks/pre-push"; then
+  ok "install-template --refresh replaces marker block, preserves outside lines"
+else
+  fail "install-template --refresh replaces marker block, preserves outside lines (markers=$n)"
+fi
+
+# 39. --refresh: 壊れたマーカー (begin のみ) では fail し、hook を変更しない
+cd "$(new_repo r39)"
+printf '#!/usr/bin/env bash\n# >>> private-lint >>>\nold body\ntrailing line\n' > .git/hooks/pre-push
+chmod +x .git/hooks/pre-push
+before="$(cat .git/hooks/pre-push)"
+if ! "$PL" install . --refresh >/dev/null 2>&1; then
+  after="$(cat .git/hooks/pre-push)"
+  if [ "$before" = "$after" ]; then
+    ok "refresh fails on broken marker without touching hook"
+  else
+    fail "refresh fails on broken marker without touching hook (file changed)"
+  fi
+else
+  fail "refresh fails on broken marker without touching hook (exit 0)"
+fi
+
+# 40. --refresh: 複数マーカーブロックでは fail し、hook を変更しない
+cd "$(new_repo r40)"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf '# >>> private-lint >>>\nblock1\n# <<< private-lint <<<\n'
+  printf '# >>> private-lint >>>\nblock2\n# <<< private-lint <<<\n'
+} > .git/hooks/pre-commit
+chmod +x .git/hooks/pre-commit
+before="$(cat .git/hooks/pre-commit)"
+if ! "$PL" install . --refresh >/dev/null 2>&1; then
+  after="$(cat .git/hooks/pre-commit)"
+  [ "$before" = "$after" ] && ok "refresh fails on multiple blocks without touching hook" \
+    || fail "refresh fails on multiple blocks without touching hook (file changed)"
+else
+  fail "refresh fails on multiple blocks without touching hook (exit 0)"
+fi
+
+# 41. --refresh: ブロックの位置と後続行の順序を保全する (ブロック後の行がブロック後のまま)
+cd "$(new_repo r41)"
+"$PL" install . >/dev/null
+printf 'post-block-line\n' >> .git/hooks/pre-push
+"$PL" install . --refresh >/dev/null 2>&1
+last="$(tail -1 .git/hooks/pre-push)"
+if [ "$last" = "post-block-line" ] && grep -q "check --push-dest" .git/hooks/pre-push; then
+  ok "refresh preserves position of lines after the block"
+else
+  fail "refresh preserves position of lines after the block (last=$last)"
+fi
+
+# 42. check --push-dest: 引数なしは die (非0)
+cd "$(new_repo r42)"
+if ! "$PL" check --push-dest >/dev/null 2>&1; then
+  ok "check --push-dest dies on missing args"
+else
+  fail "check --push-dest dies on missing args"
+fi
+
 echo "----"
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
