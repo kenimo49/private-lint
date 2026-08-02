@@ -77,14 +77,24 @@ load_identities() {
 
 # stdin: "file:line: 内容" 形式の行ストリームを受け、パターン照合して違反を出力
 scan_stream() {
-  local hits=0 pattern line allows
+  local hits=0 pattern line allows excluded
   allows="$(load_allows)"
-  local tmp combined
+  local tmp combined infile filtered
   tmp="$(mktemp)"
+  infile="$(mktemp)"
+  filtered="$(mktemp)"
+  cat > "$infile"
+  # inline-allow: 行内に "private-lint:allow" を含む行はパターン照合から除外する
+  # (gitleaks:allow ならい。「この1行だけ意図的」を該当行に自己文書化するための行単位例外)。
+  # 大文字小文字は区別する。(filename) 行 (ファイル名ストリーム) には適用しない。
+  awk '/^\(filename\) / { print; next } index($0, "private-lint:allow") > 0 { next } { print }' "$infile" > "$filtered"
+  excluded=$(awk '/^\(filename\) / { next } index($0, "private-lint:allow") > 0 { c++ } END { print c+0 }' "$infile")
+  rm -f "$infile"
   # 1-pass prefilter: 全パターンを (p1)|(p2)|... に結合して1回のgrepで候補行だけ残す。
   # per-pattern照合は候補行に対してのみ行う (O(patterns×全入力) を O(全入力+patterns×候補) に)。
   combined="$(load_patterns | sed 's/.*/(&)/' | paste -sd'|' -)"
-  cat | grep -iE "$combined" > "$tmp" || true
+  grep -iE "$combined" "$filtered" > "$tmp" || true
+  rm -f "$filtered"
   while IFS= read -r pattern; do
     while IFS= read -r line; do
       [ -z "$line" ] && continue
@@ -103,6 +113,10 @@ scan_stream() {
     done < <(grep -iE "$pattern" "$tmp" || true)
   done < <(load_patterns)
   rm -f "$tmp"
+  # 検出ゼロでも除外があれば表示する (黙って通すと存在に気付けない)。
+  if [ "$excluded" -gt 0 ]; then
+    echo "private-lint: (inline-allow で除外: ${excluded}行)" >&2
+  fi
   return $([ "$hits" -eq 0 ] && echo 0 || echo 1)
 }
 

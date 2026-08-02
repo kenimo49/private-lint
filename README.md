@@ -26,6 +26,22 @@ allow=<ERE>       # 誤検出の除外。複数行可。「公開してよい語
 | `warn` | 検出しても続行、警告のみ。rc未設置repoのデフォルト |
 | `off` | 完全素通し。実名が本来業務のrepo（日報・ナレッジ系）用 |
 
+### 1行だけ意図的な語を通す (`private-lint:allow`)
+
+その1行だけ意図的で自己文書化したい時は、行内（コード/文書のコメント）に `private-lint:allow` を書く。gitleaks の `gitleaks:allow` にならった行単位の例外指定。
+
+```python
+# ドキュメント用のサンプルなので通す
+sample_email = "taro@example.co.jp"  # private-lint:allow
+```
+
+- 検査対象行そのものに `private-lint:allow` を含む行はパターン照合から除外される（`check --staged` / `--range` / `--new-branch` / `--message` 全モード）
+- 大文字小文字は区別する（`PRIVATE-LINT:ALLOW` では除外されない）
+- ファイル名ストリーム（`(filename)` 行）には適用しない
+- 除外が発生すると stderr に `(inline-allow で除外: N行)` が出る（黙って通すと存在に気付けないため、検出ゼロでも表示する）
+
+**`allow=` との使い分け:** `.privatelintrc` の `allow=` はrepo全体に効く ERE で、公開されて無害な語を集中管理するのに向く（誤検出の恒久除外）。`private-lint:allow` は「この1行だけ意図的」を該当行に自己文書化するもので、`allow=` を広げすぎたくない場面向け（`allow=` を EREで書いたら他所の行まで巻き込む・意図が該当行に残らない、を避ける）。
+
 ## セットアップ
 
 ```bash
