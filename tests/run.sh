@@ -108,6 +108,135 @@ echo "secretname" > a.txt && git add .
 if ! git commit -qm x >/dev/null 2>&1; then ok "pre-commit hook blocks real commit"; else fail "pre-commit hook blocks real commit"; fi
 if PRIVATE_LINT=off git commit -qm x >/dev/null 2>&1; then ok "hook honors PRIVATE_LINT=off"; else fail "hook honors PRIVATE_LINT=off"; fi
 
+# --- install-template のテスト。実マシンのグローバル設定を汚さないよう GIT_CONFIG_GLOBAL を隔離する。
+export GIT_CONFIG_NOSYSTEM=1
+
+# 13. install-template が hooks/pre-commit と hooks/pre-push を実行可能で生成する
+GIT_CONFIG_GLOBAL="$TMP/gc-t1" TDIR="$TMP/tpl1"
+: > "$GIT_CONFIG_GLOBAL"
+GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TDIR" >/dev/null 2>&1
+if [ -x "$TDIR/hooks/pre-commit" ] && [ -x "$TDIR/hooks/pre-push" ] \
+   && grep -qF "private-lint" "$TDIR/hooks/pre-commit" \
+   && grep -qF "private-lint" "$TDIR/hooks/pre-push"; then
+  ok "install-template generates executable hooks"
+else
+  fail "install-template generates executable hooks"
+fi
+
+# 14. init.templateDir が隔離グローバルに設定される
+val="$(GIT_CONFIG_GLOBAL="$TMP/gc-t1" git config --global init.templateDir 2>/dev/null || true)"
+tdir_abs="$(cd "$TDIR" && pwd)"
+if [ "$val" = "$tdir_abs" ]; then
+  ok "install-template sets init.templateDir in isolated global"
+else
+  fail "install-template sets init.templateDir (got '$val' want '$tdir_abs')"
+fi
+
+# 15. 既に別の値が入っていて --force 無しは非0で終了、値は変わらない
+GIT_CONFIG_GLOBAL="$TMP/gc-t2"
+: > "$GIT_CONFIG_GLOBAL"
+GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" git config --global init.templateDir "$TMP/pre-existing" >/dev/null 2>&1
+if GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl2" >/dev/null 2>&1; then
+  fail "install-template refuses to overwrite without --force (exit was 0)"
+else
+  cur="$(GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" git config --global init.templateDir 2>/dev/null || true)"
+  if [ "$cur" = "$TMP/pre-existing" ]; then
+    ok "install-template refuses to overwrite without --force"
+  else
+    fail "install-template refuses to overwrite without --force (cur=$cur)"
+  fi
+fi
+
+# 15b. --force なら上書き
+if GIT_CONFIG_GLOBAL="$TMP/gc-t2" "$PL" install-template "$TMP/tpl2" --force >/dev/null 2>&1; then
+  cur="$(GIT_CONFIG_GLOBAL="$TMP/gc-t2" git config --global init.templateDir 2>/dev/null || true)"
+  tpl2_abs="$(cd "$TMP/tpl2" && pwd)"
+  if [ "$cur" = "$tpl2_abs" ]; then ok "install-template --force overwrites"; else fail "install-template --force overwrites (cur=$cur)"; fi
+else
+  fail "install-template --force overwrites (exit non-zero)"
+fi
+
+# 16. 冪等: 同じ引数で2回目も exit 0
+GIT_CONFIG_GLOBAL="$TMP/gc-t3"
+: > "$GIT_CONFIG_GLOBAL"
+GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl3" >/dev/null 2>&1
+if GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl3" >/dev/null 2>&1; then
+  ok "install-template idempotent on 2nd run"
+else
+  fail "install-template idempotent on 2nd run"
+fi
+
+# 17. E2E: 隔離環境で git init すると template hook がコピーされ、rc無しなので warn (exit 0 + stderr 警告)
+GIT_CONFIG_GLOBAL="$TMP/gc-e2e"
+: > "$GIT_CONFIG_GLOBAL"
+GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl-e2e" >/dev/null 2>&1
+mkdir -p "$TMP/e2e-repo" && cd "$TMP/e2e-repo"
+GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" git init -q
+git config user.email t@example.com && git config user.name t
+if [ -x .git/hooks/pre-commit ] && grep -qF "private-lint" .git/hooks/pre-commit; then
+  echo "contact secretname here" > a.txt && git add a.txt
+  err="$(GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" git commit -m x 2>&1)"; rc=$?
+  if [ $rc -eq 0 ] && echo "$err" | grep -q secretname; then
+    ok "template hook copied on git init and warns without rc"
+  else
+    fail "template hook E2E (rc=$rc err=$err)"
+  fi
+else
+  fail "template hook copied to git init repo"
+fi
+
+# 18. status に init.templateDir 行が出る
+cd "$(new_repo r18)"
+out="$(GIT_CONFIG_GLOBAL="$TMP/gc-t1" "$PL" status . 2>&1)"
+if echo "$out" | grep -q "^init.templateDir:"; then
+  ok "status shows init.templateDir line"
+else
+  fail "status shows init.templateDir line (out=$out)"
+fi
+
+# 19. 既存の他人hookがあるtemplate dirでも破壊せずマーカー追記で共存する
+GIT_CONFIG_GLOBAL="$TMP/gc-t4"
+: > "$GIT_CONFIG_GLOBAL"
+mkdir -p "$TMP/tpl4/hooks"
+printf '#!/bin/sh\necho existing-hook\n' > "$TMP/tpl4/hooks/pre-commit"
+chmod +x "$TMP/tpl4/hooks/pre-commit"
+GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl4" >/dev/null 2>&1
+if grep -q "existing-hook" "$TMP/tpl4/hooks/pre-commit" && grep -qF "private-lint" "$TMP/tpl4/hooks/pre-commit"; then
+  ok "install-template preserves existing hook and appends marker block"
+else
+  fail "install-template preserves existing hook and appends marker block"
+fi
+
+# 20. --force 無しの拒否時は hook を書き込まない (副作用なし)
+GIT_CONFIG_GLOBAL="$TMP/gc-t5"
+: > "$GIT_CONFIG_GLOBAL"
+GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" git config --global init.templateDir "$TMP/pre-existing2" >/dev/null 2>&1
+GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl5" >/dev/null 2>&1
+rc=$?
+if [ $rc -ne 0 ] && [ ! -f "$TMP/tpl5/hooks/pre-commit" ] && [ ! -f "$TMP/tpl5/hooks/pre-push" ]; then
+  ok "install-template refusal leaves no hooks behind"
+else
+  fail "install-template refusal leaves no hooks behind (rc=$rc)"
+fi
+
+# 21. 同値の別表記 (末尾スラッシュ) は「設定済み」として exit 0
+if GIT_CONFIG_GLOBAL="$TMP/gc-t3" "$PL" install-template "$TMP/tpl3/" >/dev/null 2>&1; then
+  ok "install-template treats trailing-slash same dir as already-set"
+else
+  fail "install-template treats trailing-slash same dir as already-set"
+fi
+
+# 22. スペースを含む dir でも動く
+GIT_CONFIG_GLOBAL="$TMP/gc-t6"
+: > "$GIT_CONFIG_GLOBAL"
+GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl with space" >/dev/null 2>&1
+val="$(GIT_CONFIG_GLOBAL="$TMP/gc-t6" git config --global init.templateDir 2>/dev/null || true)"
+if [ -x "$TMP/tpl with space/hooks/pre-commit" ] && [ "$val" = "$TMP/tpl with space" ]; then
+  ok "install-template handles dir with spaces"
+else
+  fail "install-template handles dir with spaces (val=$val)"
+fi
+
 echo "----"
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
