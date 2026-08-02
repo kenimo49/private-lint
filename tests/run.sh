@@ -942,6 +942,46 @@ else
   fail "audit-ignore accepts fingerprints longer than 7 chars (rc=$rc out=$out)"
 fi
 
+# 81. audit-ignore: 指紋がSHAの先頭以外に一致しても黙認されない (前方一致限定)
+cd "$(new_repo r81)"
+echo "contact secretname here" > a.txt && git add a.txt && git commit -qm add
+mid7="$(git rev-parse HEAD | cut -c3-9)"   # 先頭でない7桁
+git rm -q a.txt >/dev/null 2>&1 && git commit -qm rm
+ignore="$TMP/audit-ignore-r81"
+printf '%s:a.txt\n' "$mid7" > "$ignore"
+out="$(PRIVATE_LINT_AUDIT_IGNORE="$ignore" "$PL" audit 2>&1)"; rc=$?
+if [ $rc -ne 0 ] && echo "$out" | grep -q "(history "; then
+  ok "audit-ignore requires sha prefix match (mid-sha does not suppress)"
+else
+  fail "audit-ignore requires sha prefix match (rc=$rc out=$out)"
+fi
+
+# 82. audit-ignore: ":12: " を含む嫌らしいファイル名でも正しく黙認できる
+cd "$(new_repo r82)"
+mkdir -p "we:12: rd" && echo "contact secretname here" > "we:12: rd/a.txt"
+git add . && git commit -qm add
+sha7="$(git rev-parse HEAD | cut -c1-7)"
+git rm -qr "we:12: rd" >/dev/null 2>&1 && git commit -qm rm
+ignore="$TMP/audit-ignore-r82"
+printf '%s:we:12: rd/a.txt\n' "$sha7" > "$ignore"
+out="$(PRIVATE_LINT_AUDIT_IGNORE="$ignore" "$PL" audit 2>&1)"; rc=$?
+if [ $rc -eq 0 ] && echo "$out" | grep -q "baseline で黙認: 1件"; then
+  ok "audit-ignore handles filenames containing colon-digit patterns"
+else
+  fail "audit-ignore handles filenames containing colon-digit patterns (rc=$rc out=$out)"
+fi
+
+# 83. audit: 末尾改行なしファイルが履歴にあってもコミット境界パースが壊れない
+cd "$(new_repo r83)"
+printf 'no newline secretname' > a.txt && git add a.txt && git commit -qm add
+printf 'second clean file\n' > b.txt && git add b.txt && git commit -qm add2
+out="$("$PL" audit 2>&1)"; rc=$?
+if [ $rc -ne 0 ] && echo "$out" | grep -qE '\(history [0-9a-f]{7}\) a\.txt:'; then
+  ok "audit survives no-trailing-newline files across commit boundaries"
+else
+  fail "audit survives no-trailing-newline files (rc=$rc out=$out)"
+fi
+
 echo "----"
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

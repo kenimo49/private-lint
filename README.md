@@ -111,7 +111,7 @@ PRIVATE_LINT=off git commit ...                     # 一時無効化（--no-ver
 
 検査対象と検出源プレフィックス:
 
-- `(history) file:line:` — `git log --all -p -U0` の追加行 (全ブランチ・全履歴)
+- `(history <sha7>) file:line:` — `git log --all -p -U0` の追加行 (全ブランチ・全履歴、コミットSHA短縮付き)
 - `(filename)` — `git log --all --name-only` のファイル名 (全ブランチ・全履歴)
 - `(repo-name)` — toplevel の basename (契約先名がディレクトリ名に残ったまま公開する事故対策)
 - `(remote-url)` — `git remote -v` に設定されている remote URL 行（`insteadOf` 展開後の実接続先までは見ない）
@@ -145,7 +145,7 @@ PRIVATE_LINT=off git commit ...                     # 一時無効化（--no-ver
 ~/.config/private-lint/audit-ignore    # 1行1指紋、# コメント・空行可
 ```
 
-指紋の書式は `<sha7以上>:<file>`:
+指紋の書式は `<sha7以上>:<file>`（SHAは **full SHAへの前方一致**。7桁で衝突が不安なら桁を増やせばよい。fileは完全一致）:
 
 ```
 # 例: 過去の公開済みリークをここで黙認

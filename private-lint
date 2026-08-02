@@ -139,7 +139,7 @@ scan_stream() {
 # staged 差分の「追加行」を file:line: 内容 のストリームにする
 staged_stream() {
   git diff --cached -U0 --no-color --diff-filter=ACMR 2>/dev/null | awk '
-    /^\+\+\+ b\// { file = substr($0, 7); next }
+    /^\+\+\+ b\// { file = substr($0, 7); sub(/\t$/, "", file); next }
     /^@@/ {
       if (match($0, /\+[0-9]+/)) ln = substr($0, RSTART+1, RLENGTH-1) + 0
       next
@@ -154,7 +154,7 @@ staged_stream() {
 range_stream() {
   local range="$1"
   git diff -U0 --no-color "$range" 2>/dev/null | awk '
-    /^\+\+\+ b\// { file = substr($0, 7); next }
+    /^\+\+\+ b\// { file = substr($0, 7); sub(/\t$/, "", file); next }
     /^@@/ {
       if (match($0, /\+[0-9]+/)) ln = substr($0, RSTART+1, RLENGTH-1) + 0
       next
@@ -190,7 +190,7 @@ push_dest_stream() {
 new_branch_stream() {
   local sha="$1"
   git log -p -U0 --no-color "$sha" --not --remotes 2>/dev/null | awk '
-    /^\+\+\+ b\// { file = substr($0, 7); next }
+    /^\+\+\+ b\// { file = substr($0, 7); sub(/\t$/, "", file); next }
     /^@@/ {
       if (match($0, /\+[0-9]+/)) ln = substr($0, RSTART+1, RLENGTH-1) + 0
       next
@@ -535,8 +535,8 @@ audit_stream() {
   # awk 側で現在のコミット SHA を追跡する (baseline 黙認・報告のため 7 桁短縮を検出行に含める)。
   # diff の内容行は "+"/"-"/" " で始まるので、行頭 "__PLC__" が衝突する余地は無い。
   git log --all -p -U0 --no-color --format=format:'__PLC__%H' 2>/dev/null | awk '
-    /^__PLC__/ { sha = substr($0, 8, 7); next }
-    /^\+\+\+ b\// { file = substr($0, 7); next }
+    /^__PLC__/ { sha = substr($0, 8); next }
+    /^\+\+\+ b\// { file = substr($0, 7); sub(/\t$/, "", file); next }
     /^@@/ {
       if (match($0, /\+[0-9]+/)) ln = substr($0, RSTART+1, RLENGTH-1) + 0
       next
@@ -580,14 +580,14 @@ cmd_audit() {
   commit_count="$(git rev-list --all --count 2>/dev/null || echo 0)"
 
   local out hits=0 suppressed=0
-  out="$(audit_stream | scan_stream)" || true
-
-  # baseline (audit-ignore) 適用: (history <sha7>) 検出のうち指紋一致行を出力から除外し、
-  # サマリに黙認件数を出す。適用は (history) のみ — (repo-name)/(remote-url)/(worktree) は
-  # 現在進行形の露出なので黙認させない (混入を放置する運用に倒さないため)。
-  if [ -n "$out" ] && [ -f "$AUDIT_IGNORE_FILE" ]; then
-    local baseline_tmp filtered
-    baseline_tmp="$(mktemp)" || die "mktemp失敗"
+  # baseline (audit-ignore) は scan 前の構造化ストリーム段階で適用する。
+  # scan 出力 (表示文字列) の再パースはパターン内容や特殊なファイル名で誤解しうるため、
+  # 自分で生成した "(history <full-sha>) <file>:<line>: " 形式に対して判定する。
+  # 指紋 <sha-prefix>:<file> は full SHA への前方一致 (最短7桁) + ファイル名完全一致。
+  # 適用は (history) のみ — (repo-name)/(remote-url)/(worktree) は現在進行形の露出なので黙認させない。
+  local baseline_tab="" supp_file=""
+  if [ -f "$AUDIT_IGNORE_FILE" ]; then
+    baseline_tab="$(mktemp)" || die "mktemp失敗"
     load_audit_ignores | awk '
       {
         colon = index($0, ":")
@@ -595,44 +595,52 @@ cmd_audit() {
         sha = substr($0, 1, colon-1)
         file = substr($0, colon+1)
         gsub(/^[[:space:]]+|[[:space:]]+$/, "", sha)
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", file)
-        if (length(sha) < 7 || length(file) == 0) next
-        print substr(sha, 1, 7) "\t" file
+        gsub(/[[:space:]]+$/, "", file)
+        if (length(sha) < 7 || length(sha) > 40 || sha ~ /[^0-9a-f]/ || length(file) == 0) next
+        print sha "\t" file
       }
-    ' > "$baseline_tmp"
-    if [ -s "$baseline_tmp" ]; then
-      filtered="$(printf '%s\n' "$out" | awk -v bf="$baseline_tmp" '
-        BEGIN {
-          while ((getline line < bf) > 0) baseline[line] = 1
-          close(bf)
-        }
-        {
-          # scan_stream の出力形式: "  [<pattern>] (history <sha7>) <file>:<line>: <content>"
-          # "] (history " を目印にすることで、pattern 側に "] " が含まれても誤解しない。
-          p = index($0, "] (history ")
-          if (p > 0) {
-            inner = substr($0, p + 2)
-            cp = index(inner, ")")
-            if (cp > 10) {
-              sha = substr(inner, 10, cp - 10)
-              rest = substr(inner, cp + 2)
-              if (match(rest, /:[0-9]+: /)) {
-                file = substr(rest, 1, RSTART - 1)
-                if ((sha "\t" file) in baseline) {
-                  print "__PL_SUPP__ " $0
-                  next
-                }
-              }
-            }
-          }
-          print $0
-        }
-      ')"
-      suppressed="$(printf '%s\n' "$filtered" | grep -c '^__PL_SUPP__ ' || true)"
-      out="$(printf '%s\n' "$filtered" | grep -v '^__PL_SUPP__ ' || true)"
-    fi
-    rm -f "$baseline_tmp"
+    ' > "$baseline_tab"
   fi
+
+  if [ -n "$baseline_tab" ] && [ -s "$baseline_tab" ]; then
+    supp_file="$(mktemp)" || { rm -f "$baseline_tab"; die "mktemp失敗"; }
+    out="$(audit_stream | awk -v bf="$baseline_tab" -v sf="$supp_file" '
+      BEGIN {
+        n = 0
+        while ((getline line < bf) > 0) {
+          t = index(line, "\t")
+          psha[++n] = substr(line, 1, t-1)
+          pfile[n] = substr(line, t+1)
+        }
+        close(bf)
+      }
+      # mawk が {n} 量指定子を解釈しないため、正規表現でなく位置ベースで判定する
+      substr($0, 1, 9) == "(history " && substr($0, 50, 2) == ") " {
+        sha = substr($0, 10, 40)
+        rest = substr($0, 52)
+        for (i = 1; i <= n; i++) {
+          if (index(sha, psha[i]) == 1 && substr(rest, 1, length(pfile[i])) == pfile[i] && substr(rest, length(pfile[i]) + 1) ~ /^:[0-9]+: /) {
+            print $0 > sf
+            next
+          }
+        }
+      }
+      { print }
+    ' | scan_stream)" || true
+    # 黙認した行のうち実際に検出になるものだけを数える (allow= / inline-allow も同条件で適用)
+    if [ -s "$supp_file" ]; then
+      local supp_out
+      supp_out="$(scan_stream < "$supp_file")" || true
+      [ -n "$supp_out" ] && suppressed="$(printf '%s\n' "$supp_out" | grep -c .)" || suppressed=0
+    fi
+    rm -f "$supp_file" "$baseline_tab"
+  else
+    [ -n "$baseline_tab" ] && rm -f "$baseline_tab"
+    out="$(audit_stream | scan_stream)" || true
+  fi
+
+  # 表示は full SHA を 7 桁に短縮する
+  [ -n "$out" ] && out="$(printf '%s\n' "$out" | sed -E 's/\(history ([0-9a-f]{7})[0-9a-f]{33}\)/(history \1)/g')"
 
   if [ -n "$out" ]; then
     hits="$(printf '%s\n' "$out" | grep -c .)"
