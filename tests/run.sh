@@ -20,6 +20,14 @@ secretname
 taro@example\.co\.jp
 EOF
 
+# 既存テストの new_repo は user.email = t@example.com を使う。identity 検査を
+# 素通させるためデフォルトの許可リストに含めておく (identity 特化テストは個別に上書きする)。
+export PRIVATE_LINT_IDENTITIES="$TMP/identities"
+cat > "$PRIVATE_LINT_IDENTITIES" << 'EOF'
+# テスト用 identities
+^t@example\.com$
+EOF
+
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "ok $((PASS+FAIL)) - $1"; }
 fail() { FAIL=$((FAIL+1)); echo "NOT ok $((PASS+FAIL)) - $1"; }
@@ -489,6 +497,90 @@ if ! "$PL" check --push-dest >/dev/null 2>&1; then
   ok "check --push-dest dies on missing args"
 else
   fail "check --push-dest dies on missing args"
+fi
+
+# --- check --identity のテスト
+
+# 43. check --identity: 許可リスト内 email は 0
+cd "$(new_repo r43)"
+# user.email = t@example.com は fixture の許可リストに含まれる
+if "$PL" check --identity >/dev/null 2>&1; then
+  ok "check --identity passes for allowed email"
+else
+  fail "check --identity passes for allowed email"
+fi
+
+# 44. check --identity: 許可リスト外 email + block → 非0
+cd "$(new_repo r44)"
+git config user.email off-list@evil.example.com
+echo "mode=block" > .privatelintrc
+if ! "$PL" check --identity >/dev/null 2>&1; then
+  ok "check --identity blocks disallowed email in block mode"
+else
+  fail "check --identity blocks disallowed email in block mode"
+fi
+
+# 45. check --identity: 許可リスト外 email + warn → 0 + stderr 警告
+cd "$(new_repo r45)"
+git config user.email off-list@evil.example.com
+# rc 無し → デフォルト warn
+err="$("$PL" check --identity 2>&1 >/dev/null)"; rc=$?
+if [ $rc -eq 0 ] && echo "$err" | grep -q "identity"; then
+  ok "check --identity warns disallowed email in warn mode"
+else
+  fail "check --identity warns disallowed email in warn mode (rc=$rc err=$err)"
+fi
+
+# 46. check --identity: identities ファイル未作成 → 素通し (0)
+cd "$(new_repo r46)"
+git config user.email whoever@anywhere.example.com
+echo "mode=block" > .privatelintrc
+if PRIVATE_LINT_IDENTITIES="$TMP/nonexistent-identities" "$PL" check --identity >/dev/null 2>&1; then
+  ok "check --identity passes when identities file is missing"
+else
+  fail "check --identity passes when identities file is missing"
+fi
+
+# 47. check --identity: user.email 未設定 + block → 非0 (メッセージにヒント含む)
+cd "$(new_repo r47)"
+git config --unset user.email
+echo "mode=block" > .privatelintrc
+err="$("$PL" check --identity 2>&1)"; rc=$?
+if [ $rc -ne 0 ] && echo "$err" | grep -q "git config user.email"; then
+  ok "check --identity blocks empty user.email with hint in block mode"
+else
+  fail "check --identity blocks empty user.email with hint (rc=$rc err=$err)"
+fi
+
+# 48. E2E: install 済み repo で許可リスト外 email の git commit が block される
+cd "$(new_repo r48)"
+echo "mode=block" > .privatelintrc && git add .privatelintrc && git commit -qm rc
+"$PL" install . >/dev/null
+git config user.email off-list@evil.example.com
+# 差分はクリーンで identity 違反だけを起こす
+if ! git commit --allow-empty -qm "clean subject" >/dev/null 2>&1; then
+  ok "pre-commit hook blocks commit by disallowed identity"
+else
+  fail "pre-commit hook blocks commit by disallowed identity"
+fi
+
+# 49. install-template の pre-commit に --identity 呼び出しが含まれる
+GC="$TMP/gc-id-tpl" TDIR="$TMP/tpl-identity"
+: > "$GC"
+GIT_CONFIG_GLOBAL="$GC" "$PL" install-template "$TDIR" >/dev/null 2>&1
+if [ -x "$TDIR/hooks/pre-commit" ] && grep -q -- "check --identity" "$TDIR/hooks/pre-commit"; then
+  ok "install-template pre-commit contains check --identity"
+else
+  fail "install-template pre-commit contains check --identity"
+fi
+
+# 50. status 出力に identities 行が含まれる
+cd "$(new_repo r50)"
+out="$("$PL" status . 2>&1)"
+if echo "$out" | grep -q "^identities:"; then
+  ok "status shows identities line"
+else
+  fail "status shows identities line (out=$out)"
 fi
 
 echo "----"
