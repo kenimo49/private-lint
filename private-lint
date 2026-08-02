@@ -8,10 +8,12 @@
 #   allow=<ERE>          # 複数行可。マッチ行がこれにも一致したら除外
 #
 # 使い方:
-#   private-lint check --staged          # staged 差分の追加行+ファイル名を検査 (pre-commit)
-#   private-lint check --range A..B      # コミット範囲の差分を検査 (pre-push)
-#   private-lint install [<repo-path>]   # pre-commit / pre-push hook を導入 (既存hookは追記共存)
-#   private-lint status [<repo-path>]    # このrepoでの有効モード・hook導入状態を表示
+#   private-lint check --staged                # staged 差分の追加行+ファイル名を検査 (pre-commit)
+#   private-lint check --range A..B            # コミット範囲の差分を検査 (pre-push)
+#   private-lint install [<repo-path>]         # pre-commit / pre-push hook を導入 (既存hookは追記共存)
+#   private-lint install-template [<dir>] [--force]
+#                                              # git init の templateDir に hook を仕込み、以後 clone/init に自動導入
+#   private-lint status [<repo-path>]          # このrepoでの有効モード・hook導入状態を表示
 #
 # 一時無効化: PRIVATE_LINT=off git commit ... / git commit --no-verify
 set -uo pipefail
@@ -231,11 +233,82 @@ cmd_status() {
       echo "hook $h: 未導入"
     fi
   done
+  local td
+  td="$(git config --global init.templateDir 2>/dev/null || true)"
+  if [ -z "$td" ]; then
+    echo "init.templateDir: 未設定 (git clone/init に自動導入されない)"
+  elif [ -f "$td/hooks/pre-commit" ] && grep -qF "$MARK_BEGIN" "$td/hooks/pre-commit"; then
+    echo "init.templateDir: $td (private-lint)"
+  else
+    echo "init.templateDir: $td (他の値)"
+  fi
+}
+
+# --- テンプレ導入 (git init.templateDir 経由の自動配布) ------------------
+
+cmd_install_template() {
+  local force=0 dir=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --force) force=1; shift ;;
+      -*) die "install-template: 不明なオプション $1" ;;
+      *) [ -z "$dir" ] && dir="$1" || die "install-template: 引数が多い"; shift ;;
+    esac
+  done
+  [ -z "$dir" ] && dir="$HOME/.git-templates/private-lint"
+
+  mkdir -p "$dir/hooks" || die "install-template: $dir 作成失敗"
+  dir="$(cd "$dir" && pwd)"
+  local hooks_dir="$dir/hooks"
+
+  cat > "$hooks_dir/pre-commit" << EOF
+#!/usr/bin/env bash
+$MARK_BEGIN
+"$SELF" check --staged || exit 1
+$MARK_END
+EOF
+  chmod +x "$hooks_dir/pre-commit"
+
+  cat > "$hooks_dir/pre-push" << EOF
+#!/usr/bin/env bash
+$MARK_BEGIN
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+  [ "\$local_sha" = "0000000000000000000000000000000000000000" ] && continue
+  if [ "\$remote_sha" = "0000000000000000000000000000000000000000" ]; then
+    "$SELF" check --new-branch "\$local_sha" || exit 1
+  else
+    "$SELF" check --range "\$remote_sha..\$local_sha" || exit 1
+  fi
+done
+$MARK_END
+EOF
+  chmod +x "$hooks_dir/pre-push"
+
+  echo "install-template -> $dir"
+  echo "  hooks/pre-commit: 生成"
+  echo "  hooks/pre-push: 生成"
+
+  local current
+  current="$(git config --global init.templateDir 2>/dev/null || true)"
+  if [ -z "$current" ]; then
+    git config --global init.templateDir "$dir" || die "git config --global init.templateDir 設定失敗"
+    echo "  init.templateDir: $dir に設定"
+  elif [ "$current" = "$dir" ]; then
+    echo "  init.templateDir: 既に $dir に設定済み"
+  elif [ "$force" -eq 1 ]; then
+    git config --global init.templateDir "$dir" || die "git config --global init.templateDir 上書き失敗"
+    echo "  init.templateDir: $current から $dir に上書き (--force)"
+  else
+    echo "private-lint: init.templateDir は既に別の値が設定されている: $current" >&2
+    echo "private-lint: 上書きするなら --force、または $current/hooks に上記hookを手動でマージしてください" >&2
+    exit 3
+  fi
 }
 
 case "${1:-}" in
-  check)   shift; cmd_check "$@" ;;
-  install) shift; cmd_install "$@" ;;
-  status)  shift; cmd_status "$@" ;;
-  *) sed -n '2,20p' "$SELF" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  check)            shift; cmd_check "$@" ;;
+  install)          shift; cmd_install "$@" ;;
+  install-template) shift; cmd_install_template "$@" ;;
+  status)           shift; cmd_status "$@" ;;
+  *) sed -n '2,22p' "$SELF" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

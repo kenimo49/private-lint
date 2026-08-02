@@ -38,6 +38,24 @@ echo "mode=block" > ~/repos/<repo>/.privatelintrc
 cd ~/repos/<repo> && git add .privatelintrc && git commit -m "chore: private-lint mode=block"
 ```
 
+### 新規clone/initへの自動導入 (install-template)
+
+既存の全repoに `install` を撃ってしまうと、将来cloneするrepoで入れ忘れが起きる。それを塞ぐため、git 標準の `init.templateDir` に hook を仕込んでおくと、以後 `git clone` / `git init` する全repoに自動で hook がコピーされる。
+
+```bash
+./private-lint install-template               # デフォルトは ~/.git-templates/private-lint
+./private-lint install-template <dir>         # 場所を指定
+./private-lint install-template <dir> --force # init.templateDir が別の値の時に上書き
+```
+
+挙動:
+
+- `<dir>/hooks/pre-commit` と `<dir>/hooks/pre-push` に private-lint 呼び出しを生成 (実行bit付与)
+- `git config --global init.templateDir` を設定 (未設定なら設定、自分と同じなら「設定済み」で正常終了、別の値なら非0で終了しつつ元の値は保持)
+- 冪等: 同じ引数で何度実行してもよい
+
+**テンプレ経由で入ったrepoは `.privatelintrc` が無いので `mode=warn` で動き出す** (検出しても block はしない、stderr に警告のみ)。公開repoでは別途 `mode=block` を書いて commit すること。`status` で現在の設定状態が確認できる。
+
 ## 何を検査するか
 
 - **pre-commit**: staged差分の追加行 + stagedファイル名（画像ファイル名に実名が入るケース対応）
