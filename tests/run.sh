@@ -407,7 +407,7 @@ chmod +x .git/hooks/pre-push
 # まず旧形式相当の install → その後 refresh
 "$PL" install . >/dev/null
 # 一旦、既存マーカーブロックの中身を古い内容に書き換え、refresh で最新に置換されることを模す
-sed -i 's|check --push-dest.*||' .git/hooks/pre-push
+grep -v "check --push-dest" .git/hooks/pre-push > .git/hooks/pre-push.t && mv .git/hooks/pre-push.t .git/hooks/pre-push
 "$PL" install . --refresh >/dev/null
 n=$(grep -c ">>> private-lint >>>" .git/hooks/pre-push)
 m=$(grep -c "<<< private-lint <<<" .git/hooks/pre-push)
@@ -427,7 +427,7 @@ printf '#!/bin/sh\necho tpl-existing\n' > "$TDIR/hooks/pre-push"
 chmod +x "$TDIR/hooks/pre-push"
 GIT_CONFIG_GLOBAL="$GC" "$PL" install-template "$TDIR" >/dev/null 2>&1
 # 既存の push-dest 行を潰して refresh を撃つ
-sed -i 's|check --push-dest.*||' "$TDIR/hooks/pre-push"
+grep -v "check --push-dest" "$TDIR/hooks/pre-push" > "$TDIR/hooks/pre-push.t" && mv "$TDIR/hooks/pre-push.t" "$TDIR/hooks/pre-push"
 GIT_CONFIG_GLOBAL="$GC" "$PL" install-template "$TDIR" --refresh >/dev/null 2>&1
 n=$(grep -c ">>> private-lint >>>" "$TDIR/hooks/pre-push")
 if [ "$n" -eq 1 ] \
@@ -436,6 +436,59 @@ if [ "$n" -eq 1 ] \
   ok "install-template --refresh replaces marker block, preserves outside lines"
 else
   fail "install-template --refresh replaces marker block, preserves outside lines (markers=$n)"
+fi
+
+# 39. --refresh: 壊れたマーカー (begin のみ) では fail し、hook を変更しない
+cd "$(new_repo r39)"
+printf '#!/usr/bin/env bash\n# >>> private-lint >>>\nold body\ntrailing line\n' > .git/hooks/pre-push
+chmod +x .git/hooks/pre-push
+before="$(cat .git/hooks/pre-push)"
+if ! "$PL" install . --refresh >/dev/null 2>&1; then
+  after="$(cat .git/hooks/pre-push)"
+  if [ "$before" = "$after" ]; then
+    ok "refresh fails on broken marker without touching hook"
+  else
+    fail "refresh fails on broken marker without touching hook (file changed)"
+  fi
+else
+  fail "refresh fails on broken marker without touching hook (exit 0)"
+fi
+
+# 40. --refresh: 複数マーカーブロックでは fail し、hook を変更しない
+cd "$(new_repo r40)"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf '# >>> private-lint >>>\nblock1\n# <<< private-lint <<<\n'
+  printf '# >>> private-lint >>>\nblock2\n# <<< private-lint <<<\n'
+} > .git/hooks/pre-commit
+chmod +x .git/hooks/pre-commit
+before="$(cat .git/hooks/pre-commit)"
+if ! "$PL" install . --refresh >/dev/null 2>&1; then
+  after="$(cat .git/hooks/pre-commit)"
+  [ "$before" = "$after" ] && ok "refresh fails on multiple blocks without touching hook" \
+    || fail "refresh fails on multiple blocks without touching hook (file changed)"
+else
+  fail "refresh fails on multiple blocks without touching hook (exit 0)"
+fi
+
+# 41. --refresh: ブロックの位置と後続行の順序を保全する (ブロック後の行がブロック後のまま)
+cd "$(new_repo r41)"
+"$PL" install . >/dev/null
+printf 'post-block-line\n' >> .git/hooks/pre-push
+"$PL" install . --refresh >/dev/null 2>&1
+last="$(tail -1 .git/hooks/pre-push)"
+if [ "$last" = "post-block-line" ] && grep -q "check --push-dest" .git/hooks/pre-push; then
+  ok "refresh preserves position of lines after the block"
+else
+  fail "refresh preserves position of lines after the block (last=$last)"
+fi
+
+# 42. check --push-dest: 引数なしは die (非0)
+cd "$(new_repo r42)"
+if ! "$PL" check --push-dest >/dev/null 2>&1; then
+  ok "check --push-dest dies on missing args"
+else
+  fail "check --push-dest dies on missing args"
 fi
 
 echo "----"

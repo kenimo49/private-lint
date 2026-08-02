@@ -179,6 +179,7 @@ cmd_check() {
               source_desc="commit message $msg_file" ;;
     --push-dest) push_dest_mode=1
               push_dest_name="${2:-}"; push_dest_url="${3:-}"
+              [ -n "$push_dest_name" ] || [ -n "$push_dest_url" ] || die "--push-dest には <remote名> <URL> を指定"
               source_desc="push destination ${push_dest_name} ${push_dest_url}" ;;
     *) die "check には --staged / --range A..B / --new-branch SHA / --message <file> / --push-dest <name> <url> を指定" ;;
   esac
@@ -220,16 +221,35 @@ install_hook() {
       echo "  $name: 導入済み (skip)"
       return 0
     fi
-    # 既存マーカーブロックだけを取り除く。マーカー外の既存hook行は保全する。
-    local tmp
-    tmp="$(mktemp)"
-    awk -v b="$MARK_BEGIN" -v e="$MARK_END" '
-      $0 == b { skip=1; next }
-      skip && $0 == e { skip=0; next }
+    # refresh: マーカーブロックの中身だけをその場で置き換える (位置・外側の行・実行順を保全)。
+    # マーカーが1対で begin<end の整合が取れない hook は壊さず fail する。
+    local n_b n_e l_b l_e
+    n_b="$(grep -cF "$MARK_BEGIN" "$hook")"
+    n_e="$(grep -cF "$MARK_END" "$hook")"
+    if [ "$n_b" -ne 1 ] || [ "$n_e" -ne 1 ]; then
+      die "refresh: $hook のマーカーが不正 (begin=$n_b end=$n_e)。手動で修復してから再実行してください (hookは変更していない)"
+    fi
+    l_b="$(grep -nF "$MARK_BEGIN" "$hook" | cut -d: -f1)"
+    l_e="$(grep -nF "$MARK_END" "$hook" | cut -d: -f1)"
+    if [ "$l_b" -ge "$l_e" ]; then
+      die "refresh: $hook のマーカー順序が不正 (begin行$l_b >= end行$l_e)。手動で修復してから再実行してください (hookは変更していない)"
+    fi
+    # 置換内容を組み立ててから同一ディレクトリ内の tmp → mv で原子的に置き換える。
+    # 途中失敗しても元の hook はそのまま残る。
+    local tmp bodyf
+    tmp="$hook.pl-refresh.$$"
+    bodyf="$hook.pl-body.$$"
+    printf '%s\n' "$body" > "$bodyf"
+    awk -v b="$MARK_BEGIN" -v e="$MARK_END" -v bodyfile="$bodyf" '
+      $0 == b { print; while ((getline line < bodyfile) > 0) print line; close(bodyfile); skip=1; next }
+      skip && $0 == e { print; skip=0; next }
       !skip { print }
-    ' "$hook" > "$tmp"
-    cat "$tmp" > "$hook"
-    rm -f "$tmp"
+    ' "$hook" > "$tmp" || { rm -f "$tmp" "$bodyf"; die "refresh: $hook の再生成に失敗 (hookは変更していない)"; }
+    rm -f "$bodyf"
+    chmod +x "$tmp"
+    mv -f "$tmp" "$hook" || { rm -f "$tmp"; die "refresh: $hook の置換に失敗"; }
+    echo "  $name: refresh 済み"
+    return 0
   fi
   if [ ! -f "$hook" ]; then
     printf '#!/usr/bin/env bash\n' > "$hook"
@@ -240,11 +260,7 @@ install_hook() {
     echo "$MARK_END"
   } >> "$hook"
   chmod +x "$hook"
-  if [ "$refresh" -eq 1 ]; then
-    echo "  $name: refresh 済み"
-  else
-    echo "  $name: 追記した"
-  fi
+  echo "  $name: 追記した"
 }
 
 # pre-commit / commit-msg / pre-push の本体を hooks_dir に導入する (install / install-template 共用)
