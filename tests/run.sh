@@ -6,6 +6,13 @@ PL="$(cd "$(dirname "$0")/.." && pwd)/private-lint"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# グローバルgit設定をスクリプト全体で隔離する。実マシンに init.templateDir が
+# 設定されていると new_repo() の git init が本物のhookを拾い、fixtureパターンの
+# commitがblockされて自爆する (install-template 有効化直後に実際に起きた)
+export GIT_CONFIG_NOSYSTEM=1
+export GIT_CONFIG_GLOBAL="$TMP/gc-default"
+: > "$GIT_CONFIG_GLOBAL"
+
 export PRIVATE_LINT_PATTERNS="$TMP/patterns"
 cat > "$PRIVATE_LINT_PATTERNS" << 'EOF'
 # テスト用パターン
@@ -108,8 +115,7 @@ echo "secretname" > a.txt && git add .
 if ! git commit -qm x >/dev/null 2>&1; then ok "pre-commit hook blocks real commit"; else fail "pre-commit hook blocks real commit"; fi
 if PRIVATE_LINT=off git commit -qm x >/dev/null 2>&1; then ok "hook honors PRIVATE_LINT=off"; else fail "hook honors PRIVATE_LINT=off"; fi
 
-# --- install-template のテスト。実マシンのグローバル設定を汚さないよう GIT_CONFIG_GLOBAL を隔離する。
-export GIT_CONFIG_NOSYSTEM=1
+# --- install-template のテスト。各ケースが自分専用の GIT_CONFIG_GLOBAL を指定する。
 
 # 13. install-template が hooks/pre-commit と hooks/pre-push を実行可能で生成する
 GIT_CONFIG_GLOBAL="$TMP/gc-t1" TDIR="$TMP/tpl1"
