@@ -79,9 +79,41 @@ cd ~/repos/<repo> && git add .privatelintrc && git commit -m "chore: private-lin
 ./private-lint check --range A..B                   # 範囲検査
 ./private-lint check --message <file>               # commit-msg相当を手動実行
 ./private-lint check --push-dest <name> <url>       # push先 remote 名/URL の検査 (pre-push 先頭で自動実行)
+./private-lint audit [<repo>]                       # 公開前一括監査 (全履歴+repo名+remote+HEAD)
 ./private-lint status [<repo>]                      # 有効mode・hook導入状態・パターン数
 PRIVATE_LINT=off git commit ...                     # 一時無効化（--no-verifyでも可）
 ```
+
+## repo公開前の一括監査 (audit)
+
+`check` は commit/push の入口で新規混入を止めるゲートで、**既に履歴に入っているもの・repo名・remote URL・現HEAD全体**は対象外。外部公開 (public化・fork公開・ミラー先追加・アーカイブ配布) の前にはそれらを含めた全部を見る監査が別途必要で、それが `audit`。従来 publish-repo 手順で手動 `git log --all -p | grep ...` を叩いていたものの置き換え。
+
+```bash
+./private-lint audit                # カレントrepo
+./private-lint audit ~/repos/<repo> # 別repoを検査
+```
+
+検査対象と検出源プレフィックス:
+
+- `(history) file:line:` — `git log --all -p -U0` の追加行 (全ブランチ・全履歴)
+- `(filename)` — `git log --all --name-only` のファイル名 (全ブランチ・全履歴)
+- `(repo-name)` — toplevel の basename (契約先名がディレクトリ名に残ったまま公開する事故対策)
+- `(remote-url)` — `git remote -v` の全 URL
+- `(worktree) file:` — 現HEADの全ファイル内容 (履歴の差分に出ない大きな添付でも押さえる)
+
+出力の最後にサマリ行 (`検査コミット数=N 検出件数=M`)。
+
+`check` との違い:
+
+| | check | audit |
+|---|---|---|
+| 対象 | staged / range / message / push-dest | 全履歴 + repo名 + remote + HEAD |
+| mode / rc | `.privatelintrc` の `mode=` を尊重 (block / warn / off) | 無視。検出があれば常に非0 |
+| `PRIVATE_LINT=off` | 素通し | 無視 |
+| patterns 未設定 | 素通し (hookを壊さないため) | exit 2 + stderr 通知 (監査した気になるのが危険) |
+| `allow=` | 適用 | 適用 |
+
+履歴の書き換え・修復はしない (検出のみ)。ヒットした場合は履歴書き換え or GitHub Support 案件。
 
 ## テスト
 
