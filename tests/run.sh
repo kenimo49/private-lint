@@ -699,6 +699,39 @@ else
   fail "audit respects allow= exclusion (rc=$rc out=$out)"
 fi
 
+# 62. audit: patterns がコメントのみ (有効行0) → exit 2
+cd "$(new_repo r62)"
+empty_pat="$TMP/patterns-empty"; printf '# comment only\n\n' > "$empty_pat"
+err="$(PRIVATE_LINT_PATTERNS="$empty_pat" "$PL" audit 2>&1 >/dev/null)"; rc=$?
+if [ $rc -eq 2 ] && echo "$err" | grep -q "有効行ゼロ"; then
+  ok "audit exits 2 on comment-only patterns"
+else
+  fail "audit exits 2 on comment-only patterns (rc=$rc err=$err)"
+fi
+
+# 63. audit: tracked バイナリファイルがあっても exit code とサマリが壊れない
+cd "$(new_repo r63)"
+printf 'clean text\n' > a.txt
+head -c 256 /dev/urandom > blob.bin
+git add a.txt blob.bin && git commit -qm x
+out="$("$PL" audit 2>&1)"; rc=$?
+if [ $rc -eq 0 ] && echo "$out" | grep -q "検査コミット数"; then
+  ok "audit survives tracked binary file"
+else
+  fail "audit survives tracked binary file (rc=$rc)"
+fi
+
+# 64. audit: 未追跡ファイルは対象外 (パターン入り未追跡があっても 0)
+cd "$(new_repo r64)"
+echo "clean" > a.txt && git add a.txt && git commit -qm x
+echo "contact secretname here" > untracked.txt
+out="$("$PL" audit 2>&1)"; rc=$?
+if [ $rc -eq 0 ]; then
+  ok "audit ignores untracked files (documented limitation)"
+else
+  fail "audit ignores untracked files (rc=$rc out=$out)"
+fi
+
 echo "----"
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

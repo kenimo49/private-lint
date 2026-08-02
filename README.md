@@ -98,10 +98,16 @@ PRIVATE_LINT=off git commit ...                     # 一時無効化（--no-ver
 - `(history) file:line:` — `git log --all -p -U0` の追加行 (全ブランチ・全履歴)
 - `(filename)` — `git log --all --name-only` のファイル名 (全ブランチ・全履歴)
 - `(repo-name)` — toplevel の basename (契約先名がディレクトリ名に残ったまま公開する事故対策)
-- `(remote-url)` — `git remote -v` の全 URL
+- `(remote-url)` — `git remote -v` に設定されている remote URL 行（`insteadOf` 展開後の実接続先までは見ない）
 - `(worktree) file:` — 現HEADの全ファイル内容 (履歴の差分に出ない大きな添付でも押さえる)
 
 出力の最後にサマリ行 (`検査コミット数=N 検出件数=M`)。
+
+**監査範囲の限界**（「全部見た」と思い込まないこと）:
+
+- 履歴は **参照されている履歴のテキスト差分** が対象。バイナリblobの中身・reflogにのみ残るコミット・dangling objectは見ない（ファイル名は履歴全体で見る）
+- 現在形は **tracked ファイルのみ**。未追跡ファイルは対象外（公開されるのはgit管理下の内容という前提）
+- submodule の中身は見ない（gitlinkのパス名のみ）。submodule側は個別に audit を実行する
 
 `check` との違い:
 
