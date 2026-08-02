@@ -792,6 +792,52 @@ else
   fail "inline-allow is case-sensitive (uppercase not honored)"
 fi
 
+# 70. inline-allow: push-dest のURLにマーカーを同居させても迂回できない
+cd "$(new_repo r70)"
+echo "mode=block" > .privatelintrc
+if ! "$PL" check --push-dest origin "git@example.com:x/secretname.git#private-lint:allow" >/dev/null 2>&1; then
+  ok "inline-allow cannot bypass push-dest metadata line"
+else
+  fail "inline-allow cannot bypass push-dest metadata line"
+fi
+
+# 71. inline-allow: audit の内容行には効く (履歴内の allow 行が除外され rc=0)
+cd "$(new_repo r71)"
+echo "doc sample secretname  # private-lint:allow" > a.txt && git add a.txt && git commit -qm x
+out="$("$PL" audit 2>&1)"; rc=$?
+if [ $rc -eq 0 ] && echo "$out" | grep -q "inline-allow で除外"; then
+  ok "inline-allow applies to audit content lines"
+else
+  fail "inline-allow applies to audit content lines (rc=$rc out=$out)"
+fi
+
+# 72. inline-allow: check --range にも効く
+cd "$(new_repo r72)"
+echo "mode=block" > .privatelintrc && git add .privatelintrc && git commit -qm rc
+base=$(git rev-parse HEAD)
+echo "range sample secretname  # private-lint:allow" > b.txt && git add b.txt && git commit -qm add --no-verify
+if "$PL" check --range "$base..HEAD" >/dev/null 2>&1; then
+  ok "inline-allow works in check --range"
+else
+  fail "inline-allow works in check --range"
+fi
+
+# 73. inline-allow: 複数除外の件数表示 + 通常ヒットとの併存
+cd "$(new_repo r73)"
+echo "mode=block" > .privatelintrc
+{
+  echo "one secretname  # private-lint:allow"
+  echo "two secretname  # private-lint:allow"
+  echo "three secretname bare"
+} > a.txt
+git add a.txt .privatelintrc
+err="$("$PL" check --staged 2>&1)"; rc=$?
+if [ $rc -ne 0 ] && echo "$err" | grep -q "inline-allow で除外: 2行"; then
+  ok "inline-allow counts multiple exclusions alongside real hit"
+else
+  fail "inline-allow counts multiple exclusions alongside real hit (rc=$rc err=$err)"
+fi
+
 echo "----"
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

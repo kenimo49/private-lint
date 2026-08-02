@@ -35,9 +35,9 @@ allow=<ERE>       # 誤検出の除外。複数行可。「公開してよい語
 sample_email = "taro@example.co.jp"  # private-lint:allow
 ```
 
-- 検査対象行そのものに `private-lint:allow` を含む行はパターン照合から除外される（`check --staged` / `--range` / `--new-branch` / `--message` 全モード）
+- 検査対象行そのものに `private-lint:allow` を含む行はパターン照合から除外される（`check --staged` / `--range` / `--new-branch` / `--message` と `audit` の内容行）
 - 大文字小文字は区別する（`PRIVATE-LINT:ALLOW` では除外されない）
-- ファイル名ストリーム（`(filename)` 行）には適用しない
+- 生成メタデータ行（`(filename)` / `(repo-name)` / `(remote-url)` / `(push-dest)`）には適用しない（repo名やremote URLにマーカーを同居させる迂回を塞ぐ）
 - 除外が発生すると stderr に `(inline-allow で除外: N行)` が出る（黙って通すと存在に気付けないため、検出ゼロでも表示する）
 
 **`allow=` との使い分け:** `.privatelintrc` の `allow=` はrepo全体に効く ERE で、公開されて無害な語を集中管理するのに向く（誤検出の恒久除外）。`private-lint:allow` は「この1行だけ意図的」を該当行に自己文書化するもので、`allow=` を広げすぎたくない場面向け（`allow=` を EREで書いたら他所の行まで巻き込む・意図が該当行に残らない、を避ける）。
