@@ -3,12 +3,14 @@
 #
 # 検出パターン (実名リスト) はそれ自体が機密なので repo には置かない:
 #   ~/.config/private-lint/patterns   (1行1 ERE、# コメント可)
+#   ~/.config/private-lint/identities (1行1 ERE、# コメント可、author user.email の許可リスト、未作成なら素通し)
 # repo 側に置くのは .privatelintrc のみ (公開されて無害な内容に限る):
 #   mode=block|warn|off
 #   allow=<ERE>          # 複数行可。マッチ行がこれにも一致したら除外
 #
 # 使い方:
 #   private-lint check --staged                # staged 差分の追加行+ファイル名を検査 (pre-commit)
+#   private-lint check --identity              # git config user.email が identities のいずれかに一致するかを検査 (pre-commit 先頭)
 #   private-lint check --range A..B            # コミット範囲の差分を検査 (pre-push)
 #   private-lint check --message <file>        # コミットメッセージファイルを検査 (commit-msg)
 #   private-lint check --push-dest <name> <url># push先 remote 名/URL を検査 (pre-push 先頭)
@@ -23,6 +25,7 @@
 set -uo pipefail
 
 PATTERNS_FILE="${PRIVATE_LINT_PATTERNS:-$HOME/.config/private-lint/patterns}"
+IDENTITIES_FILE="${PRIVATE_LINT_IDENTITIES:-$HOME/.config/private-lint/identities}"
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 MARK_BEGIN="# >>> private-lint >>>"
 MARK_END="# <<< private-lint <<<"
@@ -61,6 +64,12 @@ load_patterns() {
   # コメント・空行を除いたパターン一覧
   [ -f "$PATTERNS_FILE" ] || return 1
   grep -vE '^[[:space:]]*(#|$)' "$PATTERNS_FILE"
+}
+
+load_identities() {
+  # コメント・空行を除いた許可 identity ERE 一覧
+  [ -f "$IDENTITIES_FILE" ] || return 1
+  grep -vE '^[[:space:]]*(#|$)' "$IDENTITIES_FILE"
 }
 
 # --- 検査本体 -------------------------------------------------------------
@@ -157,10 +166,64 @@ new_branch_stream() {
   git log --name-only --format= "$sha" --not --remotes 2>/dev/null | sort -u | sed '/^$/d; s/^/(filename) /'
 }
 
+check_identity() {
+  # commit に実際に入る実効 identity (author / committer の email) が許可リスト内か検査する。
+  # git var は GIT_AUTHOR_EMAIL / GIT_COMMITTER_EMAIL / author.email / --author 由来の env も解決する
+  # (user.email だけを見ると env や --author での上書きが素通りする)。
+  # identitiesファイルが無いマシンでは素通し (allowlist方式なので未設定でblockすると全マシンで即死する)。
+  local mode="$1"
+  [ -f "$IDENTITIES_FILE" ] || exit 0
+  local idents
+  idents="$(load_identities || true)"
+  if [ -z "$idents" ]; then
+    echo "private-lint: identities に有効行が無いため identity 検査は素通し ($IDENTITIES_FILE)" >&2
+    exit 0
+  fi
+
+  local bad="" role ident_line email display identity rc
+  for role in AUTHOR COMMITTER; do
+    ident_line="$(git var "GIT_${role}_IDENT" 2>/dev/null || true)"
+    email="$(printf '%s\n' "$ident_line" | sed -n 's/.*<\(.*\)>.*/\1/p')"
+    display="${email:-'(未設定)'}"
+    local matched=0
+    if [ -n "$email" ]; then
+      while IFS= read -r identity; do
+        [ -z "$identity" ] && continue
+        printf '%s\n' "$email" | grep -qE "$identity"
+        rc=$?
+        if [ "$rc" -eq 0 ]; then matched=1; break
+        elif [ "$rc" -ge 2 ]; then
+          echo "private-lint: identities に不正なEREがある: $identity ($IDENTITIES_FILE)" >&2
+        fi
+      done <<< "$idents"
+    fi
+    [ "$matched" -eq 0 ] && bad="$bad  (identity $role) $display\n"
+  done
+
+  [ -z "$bad" ] && exit 0
+
+  echo "private-lint: git identity (実効 author/committer email) が identities 許可リスト外です:" >&2
+  printf '%b' "$bad" >&2
+  echo "private-lint: identities: $IDENTITIES_FILE" >&2
+  echo "private-lint: このrepoで許可アドレスを設定してください: git config user.email <許可アドレス>" >&2
+  if [ "$mode" = "block" ]; then
+    echo "private-lint: mode=block のため中止。意図的なら PRIVATE_LINT=off を前置" >&2
+    exit 1
+  else
+    echo "private-lint: mode=warn のため続行 (公開repoなら .privatelintrc に mode=block を推奨)" >&2
+    exit 0
+  fi
+}
+
 cmd_check() {
   local mode source_desc stream_cmd range=""
   mode="$(resolve_mode)"
   [ "$mode" = "off" ] && exit 0
+
+  # --identity は patterns ではなく identities を使う独立チェック
+  if [ "${1:-}" = "--identity" ]; then
+    check_identity "$mode"
+  fi
 
   if ! [ -f "$PATTERNS_FILE" ]; then
     # パターン未設定マシンでは静かに素通し (hook を壊さない)
@@ -181,7 +244,7 @@ cmd_check() {
               push_dest_name="${2:-}"; push_dest_url="${3:-}"
               [ -n "$push_dest_name" ] || [ -n "$push_dest_url" ] || die "--push-dest には <remote名> <URL> を指定"
               source_desc="push destination ${push_dest_name} ${push_dest_url}" ;;
-    *) die "check には --staged / --range A..B / --new-branch SHA / --message <file> / --push-dest <name> <url> を指定" ;;
+    *) die "check には --staged / --identity / --range A..B / --new-branch SHA / --message <file> / --push-dest <name> <url> を指定" ;;
   esac
 
   local out
@@ -253,21 +316,44 @@ install_hook() {
   fi
   if [ ! -f "$hook" ]; then
     printf '#!/usr/bin/env bash\n' > "$hook"
+    {
+      echo "$MARK_BEGIN"
+      echo "$body"
+      echo "$MARK_END"
+    } >> "$hook"
+    chmod +x "$hook"
+    echo "  $name: 追記した"
+    return 0
   fi
+  # 既存hookがある場合はブロックを先頭 (shebang直後) に挿入する。
+  # 末尾追記だと既存hookの早期 exit で検査が丸ごと迂回されるため。
+  local tmp
+  tmp="$hook.pl-install.$$"
   {
-    echo "$MARK_BEGIN"
-    echo "$body"
-    echo "$MARK_END"
-  } >> "$hook"
-  chmod +x "$hook"
-  echo "  $name: 追記した"
+    if head -1 "$hook" | grep -q '^#!'; then
+      head -1 "$hook"
+      echo "$MARK_BEGIN"
+      echo "$body"
+      echo "$MARK_END"
+      tail -n +2 "$hook"
+    else
+      echo "$MARK_BEGIN"
+      echo "$body"
+      echo "$MARK_END"
+      cat "$hook"
+    fi
+  } > "$tmp" || { rm -f "$tmp"; die "install: $hook への挿入に失敗 (hookは変更していない)"; }
+  chmod +x "$tmp"
+  mv -f "$tmp" "$hook" || { rm -f "$tmp"; die "install: $hook の置換に失敗"; }
+  echo "  $name: 先頭に挿入した"
 }
 
 # pre-commit / commit-msg / pre-push の本体を hooks_dir に導入する (install / install-template 共用)
 install_hooks_into() {
   local hooks_dir="$1" refresh="${2:-0}"
   install_hook "$hooks_dir" "pre-commit" \
-    "\"$SELF\" check --staged || exit 1" "$refresh"
+    "\"$SELF\" check --identity || exit 1
+\"$SELF\" check --staged || exit 1" "$refresh"
   install_hook "$hooks_dir" "commit-msg" \
     "\"$SELF\" check --message \"\$1\" || exit 1" "$refresh"
   # pre-push: gitは \$1=remote名, \$2=URL を渡す。stdinループの前にpush先自体を検査する。
@@ -315,6 +401,9 @@ cmd_status() {
   [ -f "$PATTERNS_FILE" ] \
     && echo "patterns: $PATTERNS_FILE ($(load_patterns | wc -l) 件)" \
     || echo "patterns: $PATTERNS_FILE (未作成 → 全て素通し)"
+  [ -f "$IDENTITIES_FILE" ] \
+    && echo "identities: $IDENTITIES_FILE ($(load_identities | wc -l) 件)" \
+    || echo "identities: $IDENTITIES_FILE (未作成 → 全て素通し)"
   for h in pre-commit commit-msg pre-push; do
     if [ -f "$root/.git/hooks/$h" ] && grep -qF "$MARK_BEGIN" "$root/.git/hooks/$h"; then
       echo "hook $h: 導入済み"
@@ -409,5 +498,5 @@ case "${1:-}" in
   install)          shift; cmd_install "$@" ;;
   install-template) shift; cmd_install_template "$@" ;;
   status)           shift; cmd_status "$@" ;;
-  *) sed -n '2,23p' "$SELF" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,25p' "$SELF" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

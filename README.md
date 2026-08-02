@@ -7,8 +7,11 @@ commit / push の前に、個人名・プライベートな名前（家族名、
 **検出パターン（実名リスト）はそれ自体が機密**。だからリポジトリには一切置かず、マシンローカルにだけ置く:
 
 ```
-~/.config/private-lint/patterns   # 1行1 ERE、# コメント可。どのrepoにもcommitしない
+~/.config/private-lint/patterns    # 1行1 ERE、# コメント可。どのrepoにもcommitしない
+~/.config/private-lint/identities  # 1行1 ERE、# コメント可。commit author の user.email を照合する「許可リスト」
 ```
+
+`identities` は `patterns` と役割が逆で、**denylist ではなく allowlist**（マッチするものだけ通す）。これは、repo に `git config user.email` が未設定のまま `git commit` すると、gitがグローバル or auto-detect した識別子（私用アドレス等）が公開履歴に混入する事故を防ぐため。両ファイルとも **未作成のマシンでは静かに素通し**（allowlist を配布無しでblockにすると全マシンで即死する）。有効行が1行も無い identities も素通し（stderr に通知だけ出す）。
 
 repo側にcommitしてよいのは `.privatelintrc` のみ（公開されて無害な内容に限る）:
 
@@ -30,7 +33,7 @@ allow=<ERE>       # 誤検出の除外。複数行可。「公開してよい語
 mkdir -p ~/.config/private-lint
 $EDITOR ~/.config/private-lint/patterns
 
-# 2. 対象repoにフックを導入（既存hookがあれば追記共存、冪等）
+# 2. 対象repoにフックを導入（既存hookがあれば先頭挿入で共存=既存hookの早期exitに迂回されない、冪等）
 ./private-lint install ~/repos/<repo>
 # hook本体を更新したい既存導入repoは --refresh で最新内容に置き換え（マーカー外の行は保全）
 ./private-lint install --refresh ~/repos/<repo>
@@ -62,7 +65,7 @@ cd ~/repos/<repo> && git add .privatelintrc && git commit -m "chore: private-lin
 
 ## 何を検査するか
 
-- **pre-commit**: staged差分の追加行 + stagedファイル名（画像ファイル名に実名が入るケース対応）
+- **pre-commit**: 実効 identity（`git var` で解決した author/committer email。`GIT_AUTHOR_EMAIL` や `--author` の上書きも見る）が `identities` 許可リスト内か（未設定も違反扱い） + staged差分の追加行 + stagedファイル名（画像ファイル名に実名が入るケース対応）
 - **commit-msg**: コミットメッセージ本文の各行（`git commit -m "<実名を含む文>"` を止める）。`#` 始まりの git コメント行は対象外
 - **pre-push**: push対象コミット範囲の差分 + ファイル名。新規ブランチは `--not --remotes` でリモート未到達コミット全体
 - **pre-push (push-dest)**: push先の remote 名と URL 自体もヒット判定（契約先名がrepo名に入ったままpublic公開された事故の再発防止）。手動実行は `./private-lint check --push-dest <remote-name> <remote-url>`
@@ -72,6 +75,7 @@ cd ~/repos/<repo> && git add .privatelintrc && git commit -m "chore: private-lin
 
 ```bash
 ./private-lint check --staged                       # pre-commit相当を手動実行
+./private-lint check --identity                     # 有効な git user.email が identities に合致するか (pre-commit 先頭で自動実行)
 ./private-lint check --range A..B                   # 範囲検査
 ./private-lint check --message <file>               # commit-msg相当を手動実行
 ./private-lint check --push-dest <name> <url>       # push先 remote 名/URL の検査 (pre-push 先頭で自動実行)
