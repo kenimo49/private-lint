@@ -27,6 +27,10 @@ set -uo pipefail
 
 PATTERNS_FILE="${PRIVATE_LINT_PATTERNS:-$HOME/.config/private-lint/patterns}"
 IDENTITIES_FILE="${PRIVATE_LINT_IDENTITIES:-$HOME/.config/private-lint/identities}"
+# audit-ignore: baseline 方式の既知検出黙認リスト。1行1指紋 <sha7以上>:<file>。
+# 黙認リスト自体が「ここに機密が入っている」のポインタになるため repo には commit しない
+# (patterns と同思想でマシンローカル)。env override はテスト隔離用。
+AUDIT_IGNORE_FILE="${PRIVATE_LINT_AUDIT_IGNORE:-$HOME/.config/private-lint/audit-ignore}"
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 MARK_BEGIN="# >>> private-lint >>>"
 MARK_END="# <<< private-lint <<<"
@@ -71,6 +75,12 @@ load_identities() {
   # コメント・空行を除いた許可 identity ERE 一覧
   [ -f "$IDENTITIES_FILE" ] || return 1
   grep -vE '^[[:space:]]*(#|$)' "$IDENTITIES_FILE"
+}
+
+load_audit_ignores() {
+  # コメント・空行を除いた baseline 指紋一覧 (<sha7以上>:<file>)
+  [ -f "$AUDIT_IGNORE_FILE" ] || return 1
+  grep -vE '^[[:space:]]*(#|$)' "$AUDIT_IGNORE_FILE"
 }
 
 # --- 検査本体 -------------------------------------------------------------
@@ -129,7 +139,7 @@ scan_stream() {
 # staged 差分の「追加行」を file:line: 内容 のストリームにする
 staged_stream() {
   git diff --cached -U0 --no-color --diff-filter=ACMR 2>/dev/null | awk '
-    /^\+\+\+ b\// { file = substr($0, 7); next }
+    /^\+\+\+ b\// { file = substr($0, 7); sub(/\t$/, "", file); next }
     /^@@/ {
       if (match($0, /\+[0-9]+/)) ln = substr($0, RSTART+1, RLENGTH-1) + 0
       next
@@ -144,7 +154,7 @@ staged_stream() {
 range_stream() {
   local range="$1"
   git diff -U0 --no-color "$range" 2>/dev/null | awk '
-    /^\+\+\+ b\// { file = substr($0, 7); next }
+    /^\+\+\+ b\// { file = substr($0, 7); sub(/\t$/, "", file); next }
     /^@@/ {
       if (match($0, /\+[0-9]+/)) ln = substr($0, RSTART+1, RLENGTH-1) + 0
       next
@@ -180,7 +190,7 @@ push_dest_stream() {
 new_branch_stream() {
   local sha="$1"
   git log -p -U0 --no-color "$sha" --not --remotes 2>/dev/null | awk '
-    /^\+\+\+ b\// { file = substr($0, 7); next }
+    /^\+\+\+ b\// { file = substr($0, 7); sub(/\t$/, "", file); next }
     /^@@/ {
       if (match($0, /\+[0-9]+/)) ln = substr($0, RSTART+1, RLENGTH-1) + 0
       next
@@ -521,13 +531,17 @@ cmd_install_template() {
 # 全履歴の差分+全履歴ファイル名+repo名+全remoteURL+現HEADの全ファイル内容 を
 # 1本のストリームに束ねる (各行は既存表示形式に合わせて検出源プレフィックス付き)。
 audit_stream() {
-  git log --all -p -U0 --no-color 2>/dev/null | awk '
-    /^\+\+\+ b\// { file = substr($0, 7); next }
+  # --format=format:'__PLC__%H' でコミット情報行を "__PLC__<40hex>" マーカーだけに置換し、
+  # awk 側で現在のコミット SHA を追跡する (baseline 黙認・報告のため 7 桁短縮を検出行に含める)。
+  # diff の内容行は "+"/"-"/" " で始まるので、行頭 "__PLC__" が衝突する余地は無い。
+  git log --all -p -U0 --no-color --format=format:'__PLC__%H' 2>/dev/null | awk '
+    /^__PLC__/ { sha = substr($0, 8); next }
+    /^\+\+\+ b\// { file = substr($0, 7); sub(/\t$/, "", file); next }
     /^@@/ {
       if (match($0, /\+[0-9]+/)) ln = substr($0, RSTART+1, RLENGTH-1) + 0
       next
     }
-    /^\+/ && !/^\+\+\+/ { print "(history) " file ":" ln ": " substr($0, 2); ln++ }
+    /^\+/ && !/^\+\+\+/ { print "(history " sha ") " file ":" ln ": " substr($0, 2); ln++ }
   '
   git log --all --name-only --format='' 2>/dev/null | sort -u | sed '/^$/d; s|^|(filename) |'
   local reponame
@@ -565,15 +579,80 @@ cmd_audit() {
   local commit_count
   commit_count="$(git rev-list --all --count 2>/dev/null || echo 0)"
 
-  local out hits=0
-  out="$(audit_stream | scan_stream)" || true
-  if [ -n "$out" ]; then
-    hits="$(printf '%s\n' "$out" | grep -c .)"
-    echo "private-lint: audit: 検出結果 ($root):" >&2
-    echo "$out" >&2
+  local out hits=0 suppressed=0
+  # baseline (audit-ignore) は scan 前の構造化ストリーム段階で適用する。
+  # scan 出力 (表示文字列) の再パースはパターン内容や特殊なファイル名で誤解しうるため、
+  # 自分で生成した "(history <full-sha>) <file>:<line>: " 形式に対して判定する。
+  # 指紋 <sha-prefix>:<file> は full SHA への前方一致 (最短7桁) + ファイル名完全一致。
+  # 適用は (history) のみ — (repo-name)/(remote-url)/(worktree) は現在進行形の露出なので黙認させない。
+  local baseline_tab="" supp_file=""
+  if [ -f "$AUDIT_IGNORE_FILE" ]; then
+    baseline_tab="$(mktemp)" || die "mktemp失敗"
+    load_audit_ignores | awk '
+      {
+        colon = index($0, ":")
+        if (colon <= 1) next
+        sha = substr($0, 1, colon-1)
+        file = substr($0, colon+1)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", sha)
+        gsub(/[[:space:]]+$/, "", file)
+        if (length(sha) < 7 || length(sha) > 40 || sha ~ /[^0-9a-f]/ || length(file) == 0) next
+        print sha "\t" file
+      }
+    ' > "$baseline_tab"
   fi
 
-  echo "private-lint: audit: 検査コミット数=$commit_count 検出件数=$hits"
+  if [ -n "$baseline_tab" ] && [ -s "$baseline_tab" ]; then
+    supp_file="$(mktemp)" || { rm -f "$baseline_tab"; die "mktemp失敗"; }
+    out="$(audit_stream | awk -v bf="$baseline_tab" -v sf="$supp_file" '
+      BEGIN {
+        n = 0
+        while ((getline line < bf) > 0) {
+          t = index(line, "\t")
+          psha[++n] = substr(line, 1, t-1)
+          pfile[n] = substr(line, t+1)
+        }
+        close(bf)
+      }
+      # mawk が {n} 量指定子を解釈しないため、正規表現でなく位置ベースで判定する
+      substr($0, 1, 9) == "(history " && substr($0, 50, 2) == ") " {
+        sha = substr($0, 10, 40)
+        rest = substr($0, 52)
+        for (i = 1; i <= n; i++) {
+          if (index(sha, psha[i]) == 1 && substr(rest, 1, length(pfile[i])) == pfile[i] && substr(rest, length(pfile[i]) + 1) ~ /^:[0-9]+: /) {
+            print $0 > sf
+            next
+          }
+        }
+      }
+      { print }
+    ' | scan_stream)" || true
+    # 黙認した行のうち実際に検出になるものだけを数える (allow= / inline-allow も同条件で適用)
+    if [ -s "$supp_file" ]; then
+      local supp_out
+      supp_out="$(scan_stream < "$supp_file")" || true
+      [ -n "$supp_out" ] && suppressed="$(printf '%s\n' "$supp_out" | grep -c .)" || suppressed=0
+    fi
+    rm -f "$supp_file" "$baseline_tab"
+  else
+    [ -n "$baseline_tab" ] && rm -f "$baseline_tab"
+    out="$(audit_stream | scan_stream)" || true
+  fi
+
+  # 表示は full SHA を 7 桁に短縮する
+  [ -n "$out" ] && out="$(printf '%s\n' "$out" | sed -E 's/\(history ([0-9a-f]{7})[0-9a-f]{33}\)/(history \1)/g')"
+
+  if [ -n "$out" ]; then
+    hits="$(printf '%s\n' "$out" | grep -c .)"
+    if [ "$hits" -gt 0 ]; then
+      echo "private-lint: audit: 検出結果 ($root):" >&2
+      echo "$out" >&2
+    fi
+  fi
+
+  local summary="private-lint: audit: 検査コミット数=$commit_count 検出件数=$hits"
+  [ "$suppressed" -gt 0 ] && summary="$summary (baseline で黙認: ${suppressed}件)"
+  echo "$summary"
   [ "$hits" -eq 0 ] || exit 1
   exit 0
 }
