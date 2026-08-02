@@ -732,6 +732,112 @@ else
   fail "audit ignores untracked files (rc=$rc out=$out)"
 fi
 
+# --- inline-allow (行内 private-lint:allow) のテスト
+
+# 65. inline-allow: 行内に "private-lint:allow" を含む行は block でも除外されて exit 0
+cd "$(new_repo r65)"
+echo "mode=block" > .privatelintrc
+echo "sample secretname line  # private-lint:allow" > a.txt && git add a.txt .privatelintrc
+if "$PL" check --staged >/dev/null 2>&1; then
+  ok "inline-allow suppresses hit in block mode"
+else
+  fail "inline-allow suppresses hit in block mode"
+fi
+
+# 66. inline-allow: 混在 (allow 行 + 通常ヒット行) → 通常ヒット行だけで非0
+cd "$(new_repo r66)"
+echo "mode=block" > .privatelintrc
+{
+  echo "sample secretname first line  # private-lint:allow"
+  echo "another secretname bare line"
+} > a.txt
+git add a.txt .privatelintrc
+err="$("$PL" check --staged 2>&1)"; rc=$?
+if [ $rc -ne 0 ] \
+   && echo "$err" | grep -q "another secretname bare line" \
+   && ! echo "$err" | grep -q "sample secretname first line"; then
+  ok "inline-allow: only non-allow line is reported"
+else
+  fail "inline-allow: only non-allow line is reported (rc=$rc err=$err)"
+fi
+
+# 67. inline-allow: check --message にも効く
+cd "$(new_repo r67)"
+echo "mode=block" > .privatelintrc && git add .privatelintrc && git commit -qm rc
+msg="$TMP/r67-msg"; echo "note about secretname  # private-lint:allow" > "$msg"
+if "$PL" check --message "$msg" >/dev/null 2>&1; then
+  ok "inline-allow works in check --message"
+else
+  fail "inline-allow works in check --message"
+fi
+
+# 68. inline-allow: 除外があると stderr に (inline-allow で除外: N行) が出る
+cd "$(new_repo r68)"
+echo "mode=block" > .privatelintrc
+echo "sample secretname line  # private-lint:allow" > a.txt && git add a.txt .privatelintrc
+err="$("$PL" check --staged 2>&1)"; rc=$?
+if echo "$err" | grep -q "inline-allow で除外: 1行"; then
+  ok "inline-allow exclusion count shown on stderr"
+else
+  fail "inline-allow exclusion count shown on stderr (rc=$rc err=$err)"
+fi
+
+# 69. inline-allow: 大文字 PRIVATE-LINT:ALLOW では除外されない (case-sensitive)
+cd "$(new_repo r69)"
+echo "mode=block" > .privatelintrc
+echo "sample secretname line  # PRIVATE-LINT:ALLOW" > a.txt && git add a.txt .privatelintrc
+if ! "$PL" check --staged >/dev/null 2>&1; then
+  ok "inline-allow is case-sensitive (uppercase not honored)"
+else
+  fail "inline-allow is case-sensitive (uppercase not honored)"
+fi
+
+# 70. inline-allow: push-dest のURLにマーカーを同居させても迂回できない
+cd "$(new_repo r70)"
+echo "mode=block" > .privatelintrc
+if ! "$PL" check --push-dest origin "git@example.com:x/secretname.git#private-lint:allow" >/dev/null 2>&1; then
+  ok "inline-allow cannot bypass push-dest metadata line"
+else
+  fail "inline-allow cannot bypass push-dest metadata line"
+fi
+
+# 71. inline-allow: audit の内容行には効く (履歴内の allow 行が除外され rc=0)
+cd "$(new_repo r71)"
+echo "doc sample secretname  # private-lint:allow" > a.txt && git add a.txt && git commit -qm x
+out="$("$PL" audit 2>&1)"; rc=$?
+if [ $rc -eq 0 ] && echo "$out" | grep -q "inline-allow で除外"; then
+  ok "inline-allow applies to audit content lines"
+else
+  fail "inline-allow applies to audit content lines (rc=$rc out=$out)"
+fi
+
+# 72. inline-allow: check --range にも効く
+cd "$(new_repo r72)"
+echo "mode=block" > .privatelintrc && git add .privatelintrc && git commit -qm rc
+base=$(git rev-parse HEAD)
+echo "range sample secretname  # private-lint:allow" > b.txt && git add b.txt && git commit -qm add --no-verify
+if "$PL" check --range "$base..HEAD" >/dev/null 2>&1; then
+  ok "inline-allow works in check --range"
+else
+  fail "inline-allow works in check --range"
+fi
+
+# 73. inline-allow: 複数除外の件数表示 + 通常ヒットとの併存
+cd "$(new_repo r73)"
+echo "mode=block" > .privatelintrc
+{
+  echo "one secretname  # private-lint:allow"
+  echo "two secretname  # private-lint:allow"
+  echo "three secretname bare"
+} > a.txt
+git add a.txt .privatelintrc
+err="$("$PL" check --staged 2>&1)"; rc=$?
+if [ $rc -ne 0 ] && echo "$err" | grep -q "inline-allow で除外: 2行"; then
+  ok "inline-allow counts multiple exclusions alongside real hit"
+else
+  fail "inline-allow counts multiple exclusions alongside real hit (rc=$rc err=$err)"
+fi
+
 echo "----"
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
