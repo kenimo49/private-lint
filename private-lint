@@ -20,6 +20,7 @@
 #   private-lint install-template [<dir>] [--force] [--refresh]
 #                                              # git init の templateDir に hook を仕込み、以後 clone/init に自動導入
 #   private-lint status [<repo-path>]          # このrepoでの有効モード・hook導入状態を表示
+#   private-lint audit [<repo-path>]           # 全履歴+repo名+全remoteURL+現HEADを一括検査 (repo公開前の監査)
 #
 # 一時無効化: PRIVATE_LINT=off git commit ... / git commit --no-verify
 set -uo pipefail
@@ -78,9 +79,12 @@ load_identities() {
 scan_stream() {
   local hits=0 pattern line allows
   allows="$(load_allows)"
-  local tmp
+  local tmp combined
   tmp="$(mktemp)"
-  cat > "$tmp"
+  # 1-pass prefilter: 全パターンを (p1)|(p2)|... に結合して1回のgrepで候補行だけ残す。
+  # per-pattern照合は候補行に対してのみ行う (O(patterns×全入力) を O(全入力+patterns×候補) に)。
+  combined="$(load_patterns | sed 's/.*/(&)/' | paste -sd'|' -)"
+  cat | grep -iE "$combined" > "$tmp" || true
   while IFS= read -r pattern; do
     while IFS= read -r line; do
       [ -z "$line" ] && continue
@@ -492,11 +496,74 @@ cmd_install_template() {
   esac
 }
 
+# --- audit (公開前一括監査) ----------------------------------------------
+
+# 全履歴の差分+全履歴ファイル名+repo名+全remoteURL+現HEADの全ファイル内容 を
+# 1本のストリームに束ねる (各行は既存表示形式に合わせて検出源プレフィックス付き)。
+audit_stream() {
+  git log --all -p -U0 --no-color 2>/dev/null | awk '
+    /^\+\+\+ b\// { file = substr($0, 7); next }
+    /^@@/ {
+      if (match($0, /\+[0-9]+/)) ln = substr($0, RSTART+1, RLENGTH-1) + 0
+      next
+    }
+    /^\+/ && !/^\+\+\+/ { print "(history) " file ":" ln ": " substr($0, 2); ln++ }
+  '
+  git log --all --name-only --format='' 2>/dev/null | sort -u | sed '/^$/d; s|^|(filename) |'
+  local reponame
+  reponame="$(basename "$(git rev-parse --show-toplevel 2>/dev/null)")"
+  [ -n "$reponame" ] && echo "(repo-name) $reponame"
+  git remote -v 2>/dev/null | awk '{print "(remote-url) " $2}' | sort -u
+  # 現HEADの全ファイル内容 (git grep 相当。履歴に無い添付でも現在形を確実に押さえる)
+  git ls-files -z 2>/dev/null | while IFS= read -r -d '' f; do
+    [ -f "$f" ] || continue
+    awk -v f="$f" '{ print "(worktree) " f ":" NR ": " $0 }' "$f" 2>/dev/null
+  done
+}
+
+cmd_audit() {
+  local target=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -*) die "audit: 不明なオプション $1" ;;
+      *) [ -z "$target" ] && target="$1" || die "audit: 引数が多い"; shift ;;
+    esac
+  done
+  [ -z "$target" ] && target="."
+  local root
+  root="$(cd "$target" && git rev-parse --show-toplevel 2>/dev/null)" || die "$target は git repo ではない"
+
+  # audit では patterns 未設定を素通しにしない (監査した気になって公開する事故が最悪)。
+  # check と違いhookから呼ばれるコマンドではないので、素通しに倒す理由が無い。
+  if ! [ -f "$PATTERNS_FILE" ] || [ "$(load_patterns | grep -c . || true)" -eq 0 ]; then
+    echo "private-lint: audit: patterns 未設定または有効行ゼロ ($PATTERNS_FILE)" >&2
+    echo "private-lint: audit は監査コマンドのため、パターン無しでの実行は許可されません" >&2
+    exit 2
+  fi
+
+  cd "$root"
+  local commit_count
+  commit_count="$(git rev-list --all --count 2>/dev/null || echo 0)"
+
+  local out hits=0
+  out="$(audit_stream | scan_stream)" || true
+  if [ -n "$out" ]; then
+    hits="$(printf '%s\n' "$out" | grep -c .)"
+    echo "private-lint: audit: 検出結果 ($root):" >&2
+    echo "$out" >&2
+  fi
+
+  echo "private-lint: audit: 検査コミット数=$commit_count 検出件数=$hits"
+  [ "$hits" -eq 0 ] || exit 1
+  exit 0
+}
+
 
 case "${1:-}" in
   check)            shift; cmd_check "$@" ;;
   install)          shift; cmd_install "$@" ;;
   install-template) shift; cmd_install_template "$@" ;;
   status)           shift; cmd_status "$@" ;;
-  *) sed -n '2,25p' "$SELF" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  audit)            shift; cmd_audit "$@" ;;
+  *) sed -n '2,26p' "$SELF" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

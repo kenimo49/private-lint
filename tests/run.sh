@@ -636,6 +636,102 @@ else
   fail "default path without identities passes through"
 fi
 
+# --- audit (公開前一括監査) のテスト
+
+# 56. audit: 過去コミットにのみパターンが存在 (HEAD では削除済み) → (history) 検出で非0
+cd "$(new_repo r56)"
+echo "contact secretname here" > a.txt && git add a.txt && git commit -qm add
+git rm -q a.txt >/dev/null 2>&1 && git commit -qm rm
+out="$("$PL" audit 2>&1)"; rc=$?
+if [ $rc -ne 0 ] && echo "$out" | grep -q "(history)"; then
+  ok "audit detects pattern removed at HEAD via history"
+else
+  fail "audit detects pattern removed at HEAD via history (rc=$rc out=$out)"
+fi
+
+# 57. audit: repo 名 (ディレクトリ名) にパターンを含む → (repo-name) 検出で非0
+cd "$(new_repo secretname-proj)"
+echo "clean content" > a.txt && git add a.txt && git commit -qm x
+out="$("$PL" audit 2>&1)"; rc=$?
+if [ $rc -ne 0 ] && echo "$out" | grep -q "(repo-name)"; then
+  ok "audit detects pattern in repo name"
+else
+  fail "audit detects pattern in repo name (rc=$rc out=$out)"
+fi
+
+# 58. audit: remote URL にパターン → 非0
+cd "$(new_repo r58)"
+git remote add origin "git@github.com:acme/secretname-mirror.git"
+out="$("$PL" audit 2>&1)"; rc=$?
+if [ $rc -ne 0 ] && echo "$out" | grep -q "(remote-url)"; then
+  ok "audit detects pattern in remote URL"
+else
+  fail "audit detects pattern in remote URL (rc=$rc out=$out)"
+fi
+
+# 59. audit: クリーンな repo → 0 + サマリ行
+cd "$(new_repo r59)"
+echo "clean content" > a.txt && git add a.txt && git commit -qm x
+out="$("$PL" audit 2>&1)"; rc=$?
+if [ $rc -eq 0 ] && echo "$out" | grep -q "検査コミット数"; then
+  ok "audit passes clean repo with summary line"
+else
+  fail "audit passes clean repo with summary line (rc=$rc out=$out)"
+fi
+
+# 60. audit: patterns 未作成 → exit 2 + stderr メッセージ
+cd "$(new_repo r60)"
+err="$(PRIVATE_LINT_PATTERNS="$TMP/nonexistent-audit" "$PL" audit 2>&1 >/dev/null)"; rc=$?
+if [ $rc -eq 2 ] && echo "$err" | grep -q "patterns 未設定"; then
+  ok "audit exits 2 with stderr notice when patterns missing"
+else
+  fail "audit exits 2 with stderr notice when patterns missing (rc=$rc err=$err)"
+fi
+
+# 61. audit: allow= に一致する行は検出されない
+cd "$(new_repo r61)"
+printf 'allow=secretname-public\n' > .privatelintrc
+echo "this secretname-public is fine" > a.txt && git add a.txt && git commit -qm x
+out="$("$PL" audit 2>&1)"; rc=$?
+if [ $rc -eq 0 ] && ! echo "$out" | grep -q '\[secretname\]'; then
+  ok "audit respects allow= exclusion"
+else
+  fail "audit respects allow= exclusion (rc=$rc out=$out)"
+fi
+
+# 62. audit: patterns がコメントのみ (有効行0) → exit 2
+cd "$(new_repo r62)"
+empty_pat="$TMP/patterns-empty"; printf '# comment only\n\n' > "$empty_pat"
+err="$(PRIVATE_LINT_PATTERNS="$empty_pat" "$PL" audit 2>&1 >/dev/null)"; rc=$?
+if [ $rc -eq 2 ] && echo "$err" | grep -q "有効行ゼロ"; then
+  ok "audit exits 2 on comment-only patterns"
+else
+  fail "audit exits 2 on comment-only patterns (rc=$rc err=$err)"
+fi
+
+# 63. audit: tracked バイナリファイルがあっても exit code とサマリが壊れない
+cd "$(new_repo r63)"
+printf 'clean text\n' > a.txt
+head -c 256 /dev/urandom > blob.bin
+git add a.txt blob.bin && git commit -qm x
+out="$("$PL" audit 2>&1)"; rc=$?
+if [ $rc -eq 0 ] && echo "$out" | grep -q "検査コミット数"; then
+  ok "audit survives tracked binary file"
+else
+  fail "audit survives tracked binary file (rc=$rc)"
+fi
+
+# 64. audit: 未追跡ファイルは対象外 (パターン入り未追跡があっても 0)
+cd "$(new_repo r64)"
+echo "clean" > a.txt && git add a.txt && git commit -qm x
+echo "contact secretname here" > untracked.txt
+out="$("$PL" audit 2>&1)"; rc=$?
+if [ $rc -eq 0 ]; then
+  ok "audit ignores untracked files (documented limitation)"
+else
+  fail "audit ignores untracked files (rc=$rc out=$out)"
+fi
+
 echo "----"
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
