@@ -42,6 +42,24 @@ sample_email = "taro@example.co.jp"  # private-lint:allow
 
 **`allow=` との使い分け:** `.privatelintrc` の `allow=` はrepo全体に効く ERE で、公開されて無害な語を集中管理するのに向く（誤検出の恒久除外）。`private-lint:allow` は「この1行だけ意図的」を該当行に自己文書化するもので、`allow=` を広げすぎたくない場面向け（`allow=` を EREで書いたら他所の行まで巻き込む・意図が該当行に残らない、を避ける）。
 
+## チェック観点 — 実名が漏れる7つの経路
+
+「diffを検査すれば終わり」ではなかった。手持ちの公開repo 25個に展開する過程で、diff以外の経路から実物の混入が見つかっている。経路ごとに置いたゲートの一覧:
+
+| # | 観点 | 止める場所 | 見るもの |
+|---|---|---|---|
+| 1 | stagedの差分 + ファイル名 | pre-commit | staged追加行と、stagedパス名（スクリーンショットの保存名に人名が入るケース） |
+| 2 | コミットメッセージ | commit-msg | メッセージ本文の各行（`git commit -m "○○さんの指摘を修正"` を止める）。コメント行は `#` 決め打ちでなく `core.commentChar` を見る |
+| 3 | pushされる範囲の差分 | pre-push | リモート未到達コミット範囲の差分+ファイル名。新規ブランチは `--not --remotes` でリモート未到達コミット全体 |
+| 4 | push先そのもの | pre-push | remote名とURL。repo名に契約先名が入ったままだと、中身をいくら検査しても素通りする |
+| 5 | author identity | pre-commit | `git var GIT_AUTHOR_IDENT` で解決した実効email（`GIT_AUTHOR_EMAIL` / `--author` の上書きも拾う）を `identities` 許可リストと照合。未設定も違反扱い |
+| 6 | 既に履歴に入っているもの | `audit`（公開前に手動実行） | 全履歴の差分・全ファイル名・repo名・remote URL・現HEAD。フックは「これから入るもの」専用で、ここには無力 |
+| 7 | 例外機構の迂回口 | 設計 | `allow=` / `private-lint:allow` / audit-ignore の適用範囲を1段狭く絞る（生成メタデータ行には行内マーカー不適用、baselineは履歴検出のみ、等） |
+
+- 照合はすべて大文字小文字無視のERE
+- 倒し方は場面で逆にしてある。ゲート（観点1-5）はパターン未設定なら**素通し**（壊れたフックで他人の作業を止めない）、監査（観点6）はパターン未設定なら**exit 2**（監査した気になって公開するのが最悪ケース）
+- 観点4・5・6は導入時に実物の混入を検出した実績がある（想定上の脅威ではない）
+
 ## セットアップ
 
 ```bash
@@ -78,14 +96,6 @@ cd ~/repos/<repo> && git add .privatelintrc && git commit -m "chore: private-lin
 - `init.templateDir` が別の値の時は hook を書き込む前に非0で終了する (副作用なし)。同値判定は末尾スラッシュ等の表記揺れを正規化して行う
 
 **テンプレ経由で入ったrepoは `.privatelintrc` が無いので `mode=warn` で動き出す** (検出しても block はしない、stderr に警告のみ)。公開repoでは別途 `mode=block` を書いて commit すること。`status` で現在の設定状態が確認できる。
-
-## 何を検査するか
-
-- **pre-commit**: 実効 identity（`git var` で解決した author/committer email。`GIT_AUTHOR_EMAIL` や `--author` の上書きも見る）が `identities` 許可リスト内か（未設定も違反扱い） + staged差分の追加行 + stagedファイル名（画像ファイル名に実名が入るケース対応）
-- **commit-msg**: コミットメッセージ本文の各行（`git commit -m "<実名を含む文>"` を止める）。`#` 始まりの git コメント行は対象外
-- **pre-push**: push対象コミット範囲の差分 + ファイル名。新規ブランチは `--not --remotes` でリモート未到達コミット全体
-- **pre-push (push-dest)**: push先の remote 名と URL 自体もヒット判定（契約先名がrepo名に入ったままpublic公開された事故の再発防止）。手動実行は `./private-lint check --push-dest <remote-name> <remote-url>`
-- 照合は大文字小文字無視のERE。パターン未設定マシンでは静かに素通し（hookを壊さない）
 
 ## 使い方
 
