@@ -167,27 +167,43 @@ new_branch_stream() {
 }
 
 check_identity() {
-  # git author identity (user.email) が許可リスト内か検査する。
+  # commit に実際に入る実効 identity (author / committer の email) が許可リスト内か検査する。
+  # git var は GIT_AUTHOR_EMAIL / GIT_COMMITTER_EMAIL / author.email / --author 由来の env も解決する
+  # (user.email だけを見ると env や --author での上書きが素通りする)。
   # identitiesファイルが無いマシンでは素通し (allowlist方式なので未設定でblockすると全マシンで即死する)。
   local mode="$1"
   [ -f "$IDENTITIES_FILE" ] || exit 0
-
-  local email display matched=0 identity
-  email="$(git config user.email 2>/dev/null || true)"
-  if [ -n "$email" ]; then
-    display="$email"
-    while IFS= read -r identity; do
-      [ -z "$identity" ] && continue
-      if echo "$email" | grep -qE "$identity"; then matched=1; break; fi
-    done < <(load_identities)
-  else
-    display='(未設定)'
+  local idents
+  idents="$(load_identities || true)"
+  if [ -z "$idents" ]; then
+    echo "private-lint: identities に有効行が無いため identity 検査は素通し ($IDENTITIES_FILE)" >&2
+    exit 0
   fi
 
-  [ "$matched" -eq 1 ] && exit 0
+  local bad="" role ident_line email display identity rc
+  for role in AUTHOR COMMITTER; do
+    ident_line="$(git var "GIT_${role}_IDENT" 2>/dev/null || true)"
+    email="$(printf '%s\n' "$ident_line" | sed -n 's/.*<\(.*\)>.*/\1/p')"
+    display="${email:-'(未設定)'}"
+    local matched=0
+    if [ -n "$email" ]; then
+      while IFS= read -r identity; do
+        [ -z "$identity" ] && continue
+        printf '%s\n' "$email" | grep -qE "$identity"
+        rc=$?
+        if [ "$rc" -eq 0 ]; then matched=1; break
+        elif [ "$rc" -ge 2 ]; then
+          echo "private-lint: identities に不正なEREがある: $identity ($IDENTITIES_FILE)" >&2
+        fi
+      done <<< "$idents"
+    fi
+    [ "$matched" -eq 0 ] && bad="$bad  (identity $role) $display\n"
+  done
 
-  echo "private-lint: git author identity (user.email) が identities 許可リスト外です:" >&2
-  echo "  (identity) $display" >&2
+  [ -z "$bad" ] && exit 0
+
+  echo "private-lint: git identity (実効 author/committer email) が identities 許可リスト外です:" >&2
+  printf '%b' "$bad" >&2
   echo "private-lint: identities: $IDENTITIES_FILE" >&2
   echo "private-lint: このrepoで許可アドレスを設定してください: git config user.email <許可アドレス>" >&2
   if [ "$mode" = "block" ]; then
@@ -300,14 +316,36 @@ install_hook() {
   fi
   if [ ! -f "$hook" ]; then
     printf '#!/usr/bin/env bash\n' > "$hook"
+    {
+      echo "$MARK_BEGIN"
+      echo "$body"
+      echo "$MARK_END"
+    } >> "$hook"
+    chmod +x "$hook"
+    echo "  $name: 追記した"
+    return 0
   fi
+  # 既存hookがある場合はブロックを先頭 (shebang直後) に挿入する。
+  # 末尾追記だと既存hookの早期 exit で検査が丸ごと迂回されるため。
+  local tmp
+  tmp="$hook.pl-install.$$"
   {
-    echo "$MARK_BEGIN"
-    echo "$body"
-    echo "$MARK_END"
-  } >> "$hook"
-  chmod +x "$hook"
-  echo "  $name: 追記した"
+    if head -1 "$hook" | grep -q '^#!'; then
+      head -1 "$hook"
+      echo "$MARK_BEGIN"
+      echo "$body"
+      echo "$MARK_END"
+      tail -n +2 "$hook"
+    else
+      echo "$MARK_BEGIN"
+      echo "$body"
+      echo "$MARK_END"
+      cat "$hook"
+    fi
+  } > "$tmp" || { rm -f "$tmp"; die "install: $hook への挿入に失敗 (hookは変更していない)"; }
+  chmod +x "$tmp"
+  mv -f "$tmp" "$hook" || { rm -f "$tmp"; die "install: $hook の置換に失敗"; }
+  echo "  $name: 先頭に挿入した"
 }
 
 # pre-commit / commit-msg / pre-push の本体を hooks_dir に導入する (install / install-template 共用)

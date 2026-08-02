@@ -583,6 +583,59 @@ else
   fail "status shows identities line (out=$out)"
 fi
 
+# 51. GIT_AUTHOR_EMAIL env での上書きも検査される (user.email は許可内でも env が許可外なら block)
+cd "$(new_repo r51)"
+echo "mode=block" > .privatelintrc
+if ! GIT_AUTHOR_EMAIL="sneaky@evil.example.com" GIT_AUTHOR_NAME=sneaky "$PL" check --identity >/dev/null 2>&1; then
+  ok "check --identity catches GIT_AUTHOR_EMAIL override"
+else
+  fail "check --identity catches GIT_AUTHOR_EMAIL override"
+fi
+
+# 52. 既存hookが先頭で exit 0 しても identity 検査は迂回されない (ブロックは先頭挿入)
+cd "$(new_repo r52)"
+echo "mode=block" > .privatelintrc && git add .privatelintrc && git commit -qm rc
+printf '#!/usr/bin/env bash\nexit 0\n' > .git/hooks/pre-commit
+chmod +x .git/hooks/pre-commit
+"$PL" install . >/dev/null
+git config user.email off-list@evil.example.com
+if ! git commit --allow-empty -qm "clean subject" >/dev/null 2>&1; then
+  ok "identity check not bypassed by early-exit pre-existing hook"
+else
+  fail "identity check not bypassed by early-exit pre-existing hook"
+fi
+
+# 53. identities が空 (コメントのみ) → 素通し + stderr 通知
+cd "$(new_repo r53)"
+echo "mode=block" > .privatelintrc
+empty_ids="$TMP/identities-empty"; printf '# comment only\n\n' > "$empty_ids"
+err="$(PRIVATE_LINT_IDENTITIES="$empty_ids" "$PL" check --identity 2>&1)"; rc=$?
+if [ $rc -eq 0 ] && echo "$err" | grep -q "有効行が無い"; then
+  ok "empty identities file passes through with notice"
+else
+  fail "empty identities file passes through with notice (rc=$rc err=$err)"
+fi
+
+# 54. identities に壊れた ERE があると stderr で通知され、判定は「許可外」に倒れる
+cd "$(new_repo r54)"
+echo "mode=block" > .privatelintrc
+bad_ids="$TMP/identities-bad"; printf '(unclosed\n' > "$bad_ids"
+err="$(PRIVATE_LINT_IDENTITIES="$bad_ids" "$PL" check --identity 2>&1)"; rc=$?
+if [ $rc -ne 0 ] && echo "$err" | grep -q "不正なERE"; then
+  ok "broken ERE in identities reported on stderr"
+else
+  fail "broken ERE in identities reported on stderr (rc=$rc err=$err)"
+fi
+
+# 55. env 未設定 + HOME 隔離 (既定パスに identities 無し) → 素通し
+cd "$(new_repo r55)"
+echo "mode=block" > .privatelintrc
+if env -u PRIVATE_LINT_IDENTITIES -u PRIVATE_LINT_PATTERNS HOME="$TMP/home-iso" "$PL" check --identity >/dev/null 2>&1; then
+  ok "default path without identities passes through"
+else
+  fail "default path without identities passes through"
+fi
+
 echo "----"
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
