@@ -1,0 +1,66 @@
+# private-lint
+
+commit / push の前に、個人名・プライベートな名前（家族名、私用メール、社内ドメイン等）の混入を検出するgitフックゲート。2026-08-02のclaude-shift公開時に実アカウント名・実メールが公開露出した事故の再発防止として作成。
+
+## 設計原則
+
+**検出パターン（実名リスト）はそれ自体が機密**。だからリポジトリには一切置かず、マシンローカルにだけ置く:
+
+```
+~/.config/private-lint/patterns   # 1行1 ERE、# コメント可。どのrepoにもcommitしない
+```
+
+repo側にcommitしてよいのは `.privatelintrc` のみ（公開されて無害な内容に限る）:
+
+```
+mode=block        # block | warn | off  (デフォルト: warn)
+allow=<ERE>       # 誤検出の除外。複数行可。「公開してよい語」だけ書くこと
+```
+
+| mode | 挙動 |
+|---|---|
+| `block` | 検出したらcommit/pushを中止。公開repoはこれ |
+| `warn` | 検出しても続行、警告のみ。rc未設置repoのデフォルト |
+| `off` | 完全素通し。実名が本来業務のrepo（日報・ナレッジ系）用 |
+
+## セットアップ
+
+```bash
+# 1. パターンファイルを作る（このrepoには絶対にcommitしない）
+mkdir -p ~/.config/private-lint
+$EDITOR ~/.config/private-lint/patterns
+
+# 2. 対象repoにフックを導入（既存hookがあれば追記共存、冪等）
+./private-lint install ~/repos/<repo>
+
+# 3. 公開repoならmodeをblockに
+echo "mode=block" > ~/repos/<repo>/.privatelintrc
+cd ~/repos/<repo> && git add .privatelintrc && git commit -m "chore: private-lint mode=block"
+```
+
+## 何を検査するか
+
+- **pre-commit**: staged差分の追加行 + stagedファイル名（画像ファイル名に実名が入るケース対応）
+- **pre-push**: push対象コミット範囲の差分 + ファイル名。新規ブランチは `--not --remotes` でリモート未到達コミット全体
+- 照合は大文字小文字無視のERE。パターン未設定マシンでは静かに素通し（hookを壊さない）
+
+## 使い方
+
+```bash
+./private-lint check --staged            # pre-commit相当を手動実行
+./private-lint check --range A..B        # 範囲検査
+./private-lint status [<repo>]           # 有効mode・hook導入状態・パターン数
+PRIVATE_LINT=off git commit ...          # 一時無効化（--no-verifyでも可）
+```
+
+## テスト
+
+```bash
+bash tests/run.sh   # 13 cases
+```
+
+## 運用メモ
+
+- 誤検出したら `.privatelintrc` の `allow=` に入れる前に「その語は本当に公開してよいか」を考える。allowはrepoにcommitされ公開される
+- パターンには短い語を入れるとき `\b` を付ける（例: 4文字の固有名詞は英単語の部分一致で誤爆する）
+- 履歴に入ってしまった後の検出はこのツールの範囲外（履歴書き換え or GitHub Support案件）。**入る前に止める**のが役割
