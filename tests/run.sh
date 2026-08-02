@@ -118,9 +118,9 @@ if PRIVATE_LINT=off git commit -qm x >/dev/null 2>&1; then ok "hook honors PRIVA
 # --- install-template のテスト。各ケースが自分専用の GIT_CONFIG_GLOBAL を指定する。
 
 # 13. install-template が hooks/pre-commit と hooks/pre-push を実行可能で生成する
-GIT_CONFIG_GLOBAL="$TMP/gc-t1" TDIR="$TMP/tpl1"
-: > "$GIT_CONFIG_GLOBAL"
-GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TDIR" >/dev/null 2>&1
+GC="$TMP/gc-t1" TDIR="$TMP/tpl1"
+: > "$GC"
+GIT_CONFIG_GLOBAL="$GC" "$PL" install-template "$TDIR" >/dev/null 2>&1
 if [ -x "$TDIR/hooks/pre-commit" ] && [ -x "$TDIR/hooks/pre-push" ] \
    && grep -qF "private-lint" "$TDIR/hooks/pre-commit" \
    && grep -qF "private-lint" "$TDIR/hooks/pre-push"; then
@@ -139,13 +139,13 @@ else
 fi
 
 # 15. 既に別の値が入っていて --force 無しは非0で終了、値は変わらない
-GIT_CONFIG_GLOBAL="$TMP/gc-t2"
-: > "$GIT_CONFIG_GLOBAL"
-GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" git config --global init.templateDir "$TMP/pre-existing" >/dev/null 2>&1
-if GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl2" >/dev/null 2>&1; then
+GC="$TMP/gc-t2"
+: > "$GC"
+GIT_CONFIG_GLOBAL="$GC" git config --global init.templateDir "$TMP/pre-existing" >/dev/null 2>&1
+if GIT_CONFIG_GLOBAL="$GC" "$PL" install-template "$TMP/tpl2" >/dev/null 2>&1; then
   fail "install-template refuses to overwrite without --force (exit was 0)"
 else
-  cur="$(GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" git config --global init.templateDir 2>/dev/null || true)"
+  cur="$(GIT_CONFIG_GLOBAL="$GC" git config --global init.templateDir 2>/dev/null || true)"
   if [ "$cur" = "$TMP/pre-existing" ]; then
     ok "install-template refuses to overwrite without --force"
   else
@@ -163,25 +163,25 @@ else
 fi
 
 # 16. 冪等: 同じ引数で2回目も exit 0
-GIT_CONFIG_GLOBAL="$TMP/gc-t3"
-: > "$GIT_CONFIG_GLOBAL"
-GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl3" >/dev/null 2>&1
-if GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl3" >/dev/null 2>&1; then
+GC="$TMP/gc-t3"
+: > "$GC"
+GIT_CONFIG_GLOBAL="$GC" "$PL" install-template "$TMP/tpl3" >/dev/null 2>&1
+if GIT_CONFIG_GLOBAL="$GC" "$PL" install-template "$TMP/tpl3" >/dev/null 2>&1; then
   ok "install-template idempotent on 2nd run"
 else
   fail "install-template idempotent on 2nd run"
 fi
 
 # 17. E2E: 隔離環境で git init すると template hook がコピーされ、rc無しなので warn (exit 0 + stderr 警告)
-GIT_CONFIG_GLOBAL="$TMP/gc-e2e"
-: > "$GIT_CONFIG_GLOBAL"
-GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl-e2e" >/dev/null 2>&1
+GC="$TMP/gc-e2e"
+: > "$GC"
+GIT_CONFIG_GLOBAL="$GC" "$PL" install-template "$TMP/tpl-e2e" >/dev/null 2>&1
 mkdir -p "$TMP/e2e-repo" && cd "$TMP/e2e-repo"
-GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" git init -q
+GIT_CONFIG_GLOBAL="$GC" git init -q
 git config user.email t@example.com && git config user.name t
 if [ -x .git/hooks/pre-commit ] && grep -qF "private-lint" .git/hooks/pre-commit; then
   echo "contact secretname here" > a.txt && git add a.txt
-  err="$(GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" git commit -m x 2>&1)"; rc=$?
+  err="$(GIT_CONFIG_GLOBAL="$GC" git commit -m x 2>&1)"; rc=$?
   if [ $rc -eq 0 ] && echo "$err" | grep -q secretname; then
     ok "template hook copied on git init and warns without rc"
   else
@@ -201,12 +201,12 @@ else
 fi
 
 # 19. 既存の他人hookがあるtemplate dirでも破壊せずマーカー追記で共存する
-GIT_CONFIG_GLOBAL="$TMP/gc-t4"
-: > "$GIT_CONFIG_GLOBAL"
+GC="$TMP/gc-t4"
+: > "$GC"
 mkdir -p "$TMP/tpl4/hooks"
 printf '#!/bin/sh\necho existing-hook\n' > "$TMP/tpl4/hooks/pre-commit"
 chmod +x "$TMP/tpl4/hooks/pre-commit"
-GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl4" >/dev/null 2>&1
+GIT_CONFIG_GLOBAL="$GC" "$PL" install-template "$TMP/tpl4" >/dev/null 2>&1
 if grep -q "existing-hook" "$TMP/tpl4/hooks/pre-commit" && grep -qF "private-lint" "$TMP/tpl4/hooks/pre-commit"; then
   ok "install-template preserves existing hook and appends marker block"
 else
@@ -214,10 +214,10 @@ else
 fi
 
 # 20. --force 無しの拒否時は hook を書き込まない (副作用なし)
-GIT_CONFIG_GLOBAL="$TMP/gc-t5"
-: > "$GIT_CONFIG_GLOBAL"
-GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" git config --global init.templateDir "$TMP/pre-existing2" >/dev/null 2>&1
-GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl5" >/dev/null 2>&1
+GC="$TMP/gc-t5"
+: > "$GC"
+GIT_CONFIG_GLOBAL="$GC" git config --global init.templateDir "$TMP/pre-existing2" >/dev/null 2>&1
+GIT_CONFIG_GLOBAL="$GC" "$PL" install-template "$TMP/tpl5" >/dev/null 2>&1
 rc=$?
 if [ $rc -ne 0 ] && [ ! -f "$TMP/tpl5/hooks/pre-commit" ] && [ ! -f "$TMP/tpl5/hooks/pre-push" ]; then
   ok "install-template refusal leaves no hooks behind"
@@ -233,9 +233,9 @@ else
 fi
 
 # 22. スペースを含む dir でも動く
-GIT_CONFIG_GLOBAL="$TMP/gc-t6"
-: > "$GIT_CONFIG_GLOBAL"
-GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl with space" >/dev/null 2>&1
+GC="$TMP/gc-t6"
+: > "$GC"
+GIT_CONFIG_GLOBAL="$GC" "$PL" install-template "$TMP/tpl with space" >/dev/null 2>&1
 val="$(GIT_CONFIG_GLOBAL="$TMP/gc-t6" git config --global init.templateDir 2>/dev/null || true)"
 if [ -x "$TMP/tpl with space/hooks/pre-commit" ] && [ "$val" = "$TMP/tpl with space" ]; then
   ok "install-template handles dir with spaces"
@@ -294,9 +294,9 @@ n=$(grep -c ">>> private-lint >>>" .git/hooks/commit-msg)
 if [ "$n" -eq 1 ]; then ok "install idempotent for commit-msg hook"; else fail "install idempotent for commit-msg hook (markers=$n)"; fi
 
 # 28. install-template が commit-msg も生成する
-GIT_CONFIG_GLOBAL="$TMP/gc-cm1" TDIR="$TMP/tpl-cm"
-: > "$GIT_CONFIG_GLOBAL"
-GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TDIR" >/dev/null 2>&1
+GC="$TMP/gc-cm1" TDIR="$TMP/tpl-cm"
+: > "$GC"
+GIT_CONFIG_GLOBAL="$GC" "$PL" install-template "$TDIR" >/dev/null 2>&1
 if [ -x "$TDIR/hooks/commit-msg" ] && grep -qF "private-lint" "$TDIR/hooks/commit-msg"; then
   ok "install-template generates commit-msg hook"
 else
@@ -311,6 +311,36 @@ if echo "$out" | grep -q "^hook commit-msg: 導入済み"; then
   ok "status shows commit-msg hook line"
 else
   fail "status shows commit-msg hook line (out=$out)"
+fi
+
+# 30. core.commentChar が # 以外の repo では、その文字がコメント扱い・# は本文扱い
+cd "$(new_repo r30)"
+echo "mode=block" > .privatelintrc && git add .privatelintrc && git commit -qm rc
+git config core.commentChar ";"
+msg="$TMP/r30-msg-a"
+printf 'clean subject\n; secretname in comment\n' > "$msg"
+if "$PL" check --message "$msg" >/dev/null 2>&1; then
+  ok "check --message respects custom commentChar for comments"
+else
+  fail "check --message respects custom commentChar for comments"
+fi
+msg="$TMP/r30-msg-b"
+printf 'clean subject\n# secretname is content here\n' > "$msg"
+if ! "$PL" check --message "$msg" >/dev/null 2>&1; then
+  ok "check --message treats # as content under custom commentChar"
+else
+  fail "check --message treats # as content under custom commentChar"
+fi
+
+# 31. E2E: --amend のメッセージも commit-msg hook で block される
+cd "$(new_repo r31)"
+echo "mode=block" > .privatelintrc && git add .privatelintrc && git commit -qm rc
+"$PL" install . >/dev/null
+git commit --allow-empty -qm "clean message" >/dev/null 2>&1
+if ! git commit --amend --allow-empty -m "amended with secretname" >/dev/null 2>&1; then
+  ok "commit-msg hook blocks amend with pattern"
+else
+  fail "commit-msg hook blocks amend with pattern"
 fi
 
 echo "----"

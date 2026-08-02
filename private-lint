@@ -119,10 +119,18 @@ range_stream() {
 }
 
 # コミットメッセージファイルの行を file:line: 内容 のストリームにする (commit-msg 用)。
-# `#` で始まる行 (git のコメント行) は検査対象外。
+# git のコメント行は検査対象外。コメント接頭辞は core.commentChar を解決する (# 固定にしない)。
+# commentChar=auto は実際に使われた文字を静的に特定できないため、除外なしの全行検査に倒す
+# (検出漏れ側でなく誤検出側に倒す)。
 message_stream() {
-  local file="$1"
-  awk '!/^#/ { print "(commit-msg):" NR ": " $0 }' "$file"
+  local file="$1" cc
+  cc="$(git config --get core.commentChar 2>/dev/null || true)"
+  [ -z "$cc" ] && cc='#'
+  if [ "$cc" = "auto" ]; then
+    awk '{ print "(commit-msg):" NR ": " $0 }' "$file"
+  else
+    awk -v cc="$cc" 'substr($0, 1, 1) != cc { print "(commit-msg):" NR ": " $0 }' "$file"
+  fi
 }
 
 # 新規ブランチ push: リモートのどのブランチにも無いコミット群を log -p で流す
@@ -258,7 +266,15 @@ cmd_status() {
   if [ -z "$td" ]; then
     echo "init.templateDir: 未設定 (git clone/init に自動導入されない)"
   elif [ -f "$td/hooks/pre-commit" ] && grep -qF "$MARK_BEGIN" "$td/hooks/pre-commit"; then
-    echo "init.templateDir: $td (private-lint)"
+    local _tmiss=""
+    for _th in commit-msg pre-push; do
+      { [ -f "$td/hooks/$_th" ] && grep -qF "$MARK_BEGIN" "$td/hooks/$_th"; } || _tmiss="$_tmiss $_th"
+    done
+    if [ -z "$_tmiss" ]; then
+      echo "init.templateDir: $td (private-lint)"
+    else
+      echo "init.templateDir: $td (private-lint 旧構成: 欠落=$_tmiss → install-template 再実行で更新)"
+    fi
   else
     echo "init.templateDir: $td (他の値)"
   fi
