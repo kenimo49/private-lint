@@ -52,7 +52,8 @@ cd ~/repos/<repo> && git add .privatelintrc && git commit -m "chore: private-lin
 
 - `<dir>/hooks/pre-commit` と `<dir>/hooks/pre-push` に private-lint 呼び出しを生成 (実行bit付与)
 - `git config --global init.templateDir` を設定 (未設定なら設定、自分と同じなら「設定済み」で正常終了、別の値なら非0で終了しつつ元の値は保持)
-- 冪等: 同じ引数で何度実行してもよい
+- 冪等: 同じ引数で何度実行してもよい。既存hookがあってもマーカーブロック追記で共存 (`install` と同じ方式)
+- `init.templateDir` が別の値の時は hook を書き込む前に非0で終了する (副作用なし)。同値判定は末尾スラッシュ等の表記揺れを正規化して行う
 
 **テンプレ経由で入ったrepoは `.privatelintrc` が無いので `mode=warn` で動き出す** (検出しても block はしない、stderr に警告のみ)。公開repoでは別途 `mode=block` を書いて commit すること。`status` で現在の設定状態が確認できる。
 
@@ -74,7 +75,7 @@ PRIVATE_LINT=off git commit ...          # 一時無効化（--no-verifyでも�
 ## テスト
 
 ```bash
-bash tests/run.sh   # 13 cases
+bash tests/run.sh
 ```
 
 ## 運用メモ

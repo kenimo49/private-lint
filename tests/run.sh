@@ -194,6 +194,49 @@ else
   fail "status shows init.templateDir line (out=$out)"
 fi
 
+# 19. 既存の他人hookがあるtemplate dirでも破壊せずマーカー追記で共存する
+GIT_CONFIG_GLOBAL="$TMP/gc-t4"
+: > "$GIT_CONFIG_GLOBAL"
+mkdir -p "$TMP/tpl4/hooks"
+printf '#!/bin/sh\necho existing-hook\n' > "$TMP/tpl4/hooks/pre-commit"
+chmod +x "$TMP/tpl4/hooks/pre-commit"
+GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl4" >/dev/null 2>&1
+if grep -q "existing-hook" "$TMP/tpl4/hooks/pre-commit" && grep -qF "private-lint" "$TMP/tpl4/hooks/pre-commit"; then
+  ok "install-template preserves existing hook and appends marker block"
+else
+  fail "install-template preserves existing hook and appends marker block"
+fi
+
+# 20. --force 無しの拒否時は hook を書き込まない (副作用なし)
+GIT_CONFIG_GLOBAL="$TMP/gc-t5"
+: > "$GIT_CONFIG_GLOBAL"
+GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" git config --global init.templateDir "$TMP/pre-existing2" >/dev/null 2>&1
+GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl5" >/dev/null 2>&1
+rc=$?
+if [ $rc -ne 0 ] && [ ! -f "$TMP/tpl5/hooks/pre-commit" ] && [ ! -f "$TMP/tpl5/hooks/pre-push" ]; then
+  ok "install-template refusal leaves no hooks behind"
+else
+  fail "install-template refusal leaves no hooks behind (rc=$rc)"
+fi
+
+# 21. 同値の別表記 (末尾スラッシュ) は「設定済み」として exit 0
+if GIT_CONFIG_GLOBAL="$TMP/gc-t3" "$PL" install-template "$TMP/tpl3/" >/dev/null 2>&1; then
+  ok "install-template treats trailing-slash same dir as already-set"
+else
+  fail "install-template treats trailing-slash same dir as already-set"
+fi
+
+# 22. スペースを含む dir でも動く
+GIT_CONFIG_GLOBAL="$TMP/gc-t6"
+: > "$GIT_CONFIG_GLOBAL"
+GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TMP/tpl with space" >/dev/null 2>&1
+val="$(GIT_CONFIG_GLOBAL="$TMP/gc-t6" git config --global init.templateDir 2>/dev/null || true)"
+if [ -x "$TMP/tpl with space/hooks/pre-commit" ] && [ "$val" = "$TMP/tpl with space" ]; then
+  ok "install-template handles dir with spaces"
+else
+  fail "install-template handles dir with spaces (val=$val)"
+fi
+
 echo "----"
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

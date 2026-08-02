@@ -195,12 +195,9 @@ install_hook() {
   echo "  $name: 追記した"
 }
 
-cmd_install() {
-  local target="${1:-.}"
-  local root
-  root="$(cd "$target" && git rev-parse --show-toplevel 2>/dev/null)" || die "$target は git repo ではない"
-  local hooks_dir="$root/.git/hooks"
-  echo "install -> $root"
+# pre-commit / pre-push の本体を hooks_dir に導入する (install / install-template 共用)
+install_hooks_into() {
+  local hooks_dir="$1"
   install_hook "$hooks_dir" "pre-commit" \
     "\"$SELF\" check --staged || exit 1"
   install_hook "$hooks_dir" "pre-push" \
@@ -212,6 +209,14 @@ cmd_install() {
     \"$SELF\" check --range \"\$remote_sha..\$local_sha\" || exit 1
   fi
 done"
+}
+
+cmd_install() {
+  local target="${1:-.}"
+  local root
+  root="$(cd "$target" && git rev-parse --show-toplevel 2>/dev/null)" || die "$target は git repo ではない"
+  echo "install -> $root"
+  install_hooks_into "$root/.git/hooks"
   if [ ! -f "$root/.privatelintrc" ]; then
     echo "  note: .privatelintrc が無いので mode=warn で動作。公開repoなら 'mode=block' を書いてcommit推奨"
   fi
@@ -259,51 +264,48 @@ cmd_install_template() {
 
   mkdir -p "$dir/hooks" || die "install-template: $dir 作成失敗"
   dir="$(cd "$dir" && pwd)"
-  local hooks_dir="$dir/hooks"
 
-  cat > "$hooks_dir/pre-commit" << EOF
-#!/usr/bin/env bash
-$MARK_BEGIN
-"$SELF" check --staged || exit 1
-$MARK_END
-EOF
-  chmod +x "$hooks_dir/pre-commit"
-
-  cat > "$hooks_dir/pre-push" << EOF
-#!/usr/bin/env bash
-$MARK_BEGIN
-while read -r _local_ref local_sha _remote_ref remote_sha; do
-  [ "\$local_sha" = "0000000000000000000000000000000000000000" ] && continue
-  if [ "\$remote_sha" = "0000000000000000000000000000000000000000" ]; then
-    "$SELF" check --new-branch "\$local_sha" || exit 1
-  else
-    "$SELF" check --range "\$remote_sha..\$local_sha" || exit 1
-  fi
-done
-$MARK_END
-EOF
-  chmod +x "$hooks_dir/pre-push"
-
-  echo "install-template -> $dir"
-  echo "  hooks/pre-commit: 生成"
-  echo "  hooks/pre-push: 生成"
-
-  local current
+  # 競合判定は hook 書き込みより先に行う (--force 無しで失敗する時に副作用を残さない)。
+  # current は末尾スラッシュ/相対/symlink の表記揺れで誤って「別の値」判定しないよう、
+  # 実在する場合は dir と同じ方法で正規化してから比較する。
+  local current current_norm action
   current="$(git config --global init.templateDir 2>/dev/null || true)"
+  current_norm="$current"
+  case "$current_norm" in
+    "~") current_norm="$HOME" ;;
+    "~/"*) current_norm="$HOME/${current_norm#\~/}" ;;
+  esac
+  if [ -n "$current_norm" ] && [ -d "$current_norm" ]; then
+    current_norm="$(cd "$current_norm" && pwd)"
+  fi
   if [ -z "$current" ]; then
-    git config --global init.templateDir "$dir" || die "git config --global init.templateDir 設定失敗"
-    echo "  init.templateDir: $dir に設定"
-  elif [ "$current" = "$dir" ]; then
-    echo "  init.templateDir: 既に $dir に設定済み"
+    action=set
+  elif [ "$current_norm" = "$dir" ]; then
+    action=keep
   elif [ "$force" -eq 1 ]; then
-    git config --global init.templateDir "$dir" || die "git config --global init.templateDir 上書き失敗"
-    echo "  init.templateDir: $current から $dir に上書き (--force)"
+    action=overwrite
   else
     echo "private-lint: init.templateDir は既に別の値が設定されている: $current" >&2
-    echo "private-lint: 上書きするなら --force、または $current/hooks に上記hookを手動でマージしてください" >&2
+    echo "private-lint: 上書きするなら --force、または $current/hooks に hook を手動でマージしてください" >&2
     exit 3
   fi
+
+  echo "install-template -> $dir"
+  # 既存hookがあってもマーカーブロック追記で共存する (install と同じ方式、冪等)
+  install_hooks_into "$dir/hooks"
+
+  case "$action" in
+    set)
+      git config --global init.templateDir "$dir" || die "git config --global init.templateDir 設定失敗"
+      echo "  init.templateDir: $dir に設定" ;;
+    keep)
+      echo "  init.templateDir: 既に $dir に設定済み" ;;
+    overwrite)
+      git config --global init.templateDir "$dir" || die "git config --global init.templateDir 上書き失敗"
+      echo "  init.templateDir: $current から $dir に上書き (--force)" ;;
+  esac
 }
+
 
 case "${1:-}" in
   check)            shift; cmd_check "$@" ;;
