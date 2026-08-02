@@ -50,7 +50,7 @@ cd ~/repos/<repo> && git add .privatelintrc && git commit -m "chore: private-lin
 
 挙動:
 
-- `<dir>/hooks/pre-commit` と `<dir>/hooks/pre-push` に private-lint 呼び出しを生成 (実行bit付与)
+- `<dir>/hooks/pre-commit` / `<dir>/hooks/commit-msg` / `<dir>/hooks/pre-push` に private-lint 呼び出しを生成 (実行bit付与)
 - `git config --global init.templateDir` を設定 (未設定なら設定、自分と同じなら「設定済み」で正常終了、別の値なら非0で終了しつつ元の値は保持)
 - 冪等: 同じ引数で何度実行してもよい。既存hookがあってもマーカーブロック追記で共存 (`install` と同じ方式)
 - `init.templateDir` が別の値の時は hook を書き込む前に非0で終了する (副作用なし)。同値判定は末尾スラッシュ等の表記揺れを正規化して行う
@@ -60,6 +60,7 @@ cd ~/repos/<repo> && git add .privatelintrc && git commit -m "chore: private-lin
 ## 何を検査するか
 
 - **pre-commit**: staged差分の追加行 + stagedファイル名（画像ファイル名に実名が入るケース対応）
+- **commit-msg**: コミットメッセージ本文の各行（`git commit -m "<実名を含む文>"` を止める）。`#` 始まりの git コメント行は対象外
 - **pre-push**: push対象コミット範囲の差分 + ファイル名。新規ブランチは `--not --remotes` でリモート未到達コミット全体
 - 照合は大文字小文字無視のERE。パターン未設定マシンでは静かに素通し（hookを壊さない）
 
@@ -68,6 +69,7 @@ cd ~/repos/<repo> && git add .privatelintrc && git commit -m "chore: private-lin
 ```bash
 ./private-lint check --staged            # pre-commit相当を手動実行
 ./private-lint check --range A..B        # 範囲検査
+./private-lint check --message <file>    # commit-msg相当を手動実行
 ./private-lint status [<repo>]           # 有効mode・hook導入状態・パターン数
 PRIVATE_LINT=off git commit ...          # 一時無効化（--no-verifyでも可）
 ```

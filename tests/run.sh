@@ -243,6 +243,76 @@ else
   fail "install-template handles dir with spaces (val=$val)"
 fi
 
+# --- commit-msg のテスト
+
+# 23. check --message: block mode + パターンヒットで非0
+cd "$(new_repo r23)"
+echo "mode=block" > .privatelintrc && git add .privatelintrc && git commit -qm rc
+msg="$TMP/r23-msg"; echo "fix bug for secretname" > "$msg"
+if ! "$PL" check --message "$msg" >/dev/null 2>&1; then ok "check --message blocks in block mode"; else fail "check --message blocks in block mode"; fi
+
+# 24. check --message: warn mode で 0 + stderr 警告
+cd "$(new_repo r24)"
+# rc 無し → デフォルト warn
+msg="$TMP/r24-msg"; echo "note about secretname here" > "$msg"
+err="$("$PL" check --message "$msg" 2>&1 >/dev/null)"; rc=$?
+if [ $rc -eq 0 ] && echo "$err" | grep -q secretname; then ok "check --message warns in warn mode"; else fail "check --message warns in warn mode (rc=$rc)"; fi
+
+# 25. check --message: # で始まる行はヒットしない
+cd "$(new_repo r25)"
+echo "mode=block" > .privatelintrc && git add .privatelintrc && git commit -qm rc
+msg="$TMP/r25-msg"
+{
+  echo "clean subject line"
+  echo ""
+  echo "# secretname (git comment - should be ignored)"
+  echo "# taro@example.co.jp too"
+} > "$msg"
+if "$PL" check --message "$msg" >/dev/null 2>&1; then ok "check --message ignores # comment lines"; else fail "check --message ignores # comment lines"; fi
+
+# 26. install が commit-msg hook を導入し、E2E で git commit -m "<pattern>" が block される
+cd "$(new_repo r26)"
+echo "mode=block" > .privatelintrc && git add .privatelintrc && git commit -qm rc
+"$PL" install . >/dev/null
+if [ ! -x .git/hooks/commit-msg ] || ! grep -qF "private-lint" .git/hooks/commit-msg; then
+  fail "install creates executable commit-msg hook"
+else
+  ok "install creates executable commit-msg hook"
+  # 差分はクリーン (--allow-empty) で、メッセージにだけパターンを含めて block を確認
+  if ! git commit --allow-empty -m "add secretname note" >/dev/null 2>&1; then
+    ok "commit-msg hook blocks git commit -m with pattern"
+  else
+    fail "commit-msg hook blocks git commit -m with pattern"
+  fi
+fi
+
+# 27. install 2回で commit-msg のマーカーブロックは1個のまま
+cd "$(new_repo r27)"
+"$PL" install . >/dev/null
+"$PL" install . >/dev/null
+n=$(grep -c ">>> private-lint >>>" .git/hooks/commit-msg)
+if [ "$n" -eq 1 ]; then ok "install idempotent for commit-msg hook"; else fail "install idempotent for commit-msg hook (markers=$n)"; fi
+
+# 28. install-template が commit-msg も生成する
+GIT_CONFIG_GLOBAL="$TMP/gc-cm1" TDIR="$TMP/tpl-cm"
+: > "$GIT_CONFIG_GLOBAL"
+GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" "$PL" install-template "$TDIR" >/dev/null 2>&1
+if [ -x "$TDIR/hooks/commit-msg" ] && grep -qF "private-lint" "$TDIR/hooks/commit-msg"; then
+  ok "install-template generates commit-msg hook"
+else
+  fail "install-template generates commit-msg hook"
+fi
+
+# 29. status に commit-msg 行が出る
+cd "$(new_repo r29)"
+"$PL" install . >/dev/null
+out="$("$PL" status . 2>&1)"
+if echo "$out" | grep -q "^hook commit-msg: 導入済み"; then
+  ok "status shows commit-msg hook line"
+else
+  fail "status shows commit-msg hook line (out=$out)"
+fi
+
 echo "----"
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

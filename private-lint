@@ -10,7 +10,8 @@
 # 使い方:
 #   private-lint check --staged                # staged 差分の追加行+ファイル名を検査 (pre-commit)
 #   private-lint check --range A..B            # コミット範囲の差分を検査 (pre-push)
-#   private-lint install [<repo-path>]         # pre-commit / pre-push hook を導入 (既存hookは追記共存)
+#   private-lint check --message <file>        # コミットメッセージファイルを検査 (commit-msg)
+#   private-lint install [<repo-path>]         # pre-commit / commit-msg / pre-push hook を導入 (既存hookは追記共存)
 #   private-lint install-template [<dir>] [--force]
 #                                              # git init の templateDir に hook を仕込み、以後 clone/init に自動導入
 #   private-lint status [<repo-path>]          # このrepoでの有効モード・hook導入状態を表示
@@ -117,6 +118,13 @@ range_stream() {
   git diff --name-only "$range" 2>/dev/null | sed 's/^/(filename) /'
 }
 
+# コミットメッセージファイルの行を file:line: 内容 のストリームにする (commit-msg 用)。
+# `#` で始まる行 (git のコメント行) は検査対象外。
+message_stream() {
+  local file="$1"
+  awk '!/^#/ { print "(commit-msg):" NR ": " $0 }' "$file"
+}
+
 # 新規ブランチ push: リモートのどのブランチにも無いコミット群を log -p で流す
 new_branch_stream() {
   local sha="$1"
@@ -141,14 +149,17 @@ cmd_check() {
     exit 0
   fi
 
-  local new_branch_sha=""
+  local new_branch_sha="" msg_file=""
   case "${1:-}" in
     --staged) source_desc="staged changes" ;;
     --range)  range="${2:-}"; [ -n "$range" ] || die "--range には A..B を指定"
               source_desc="range $range" ;;
     --new-branch) new_branch_sha="${2:-}"; [ -n "$new_branch_sha" ] || die "--new-branch には SHA を指定"
               source_desc="new branch $new_branch_sha" ;;
-    *) die "check には --staged / --range A..B / --new-branch SHA を指定" ;;
+    --message) msg_file="${2:-}"; [ -n "$msg_file" ] || die "--message にはファイルパスを指定"
+              [ -f "$msg_file" ] || die "--message: $msg_file が無い"
+              source_desc="commit message $msg_file" ;;
+    *) die "check には --staged / --range A..B / --new-branch SHA / --message <file> を指定" ;;
   esac
 
   local out
@@ -156,6 +167,8 @@ cmd_check() {
     out="$(range_stream "$range" | scan_stream)" || true
   elif [ -n "$new_branch_sha" ]; then
     out="$(new_branch_stream "$new_branch_sha" | scan_stream)" || true
+  elif [ -n "$msg_file" ]; then
+    out="$(message_stream "$msg_file" | scan_stream)" || true
   else
     out="$(staged_stream | scan_stream)" || true
   fi
@@ -195,11 +208,13 @@ install_hook() {
   echo "  $name: 追記した"
 }
 
-# pre-commit / pre-push の本体を hooks_dir に導入する (install / install-template 共用)
+# pre-commit / commit-msg / pre-push の本体を hooks_dir に導入する (install / install-template 共用)
 install_hooks_into() {
   local hooks_dir="$1"
   install_hook "$hooks_dir" "pre-commit" \
     "\"$SELF\" check --staged || exit 1"
+  install_hook "$hooks_dir" "commit-msg" \
+    "\"$SELF\" check --message \"\$1\" || exit 1"
   install_hook "$hooks_dir" "pre-push" \
     "while read -r _local_ref local_sha _remote_ref remote_sha; do
   [ \"\$local_sha\" = \"0000000000000000000000000000000000000000\" ] && continue
@@ -231,7 +246,7 @@ cmd_status() {
   [ -f "$PATTERNS_FILE" ] \
     && echo "patterns: $PATTERNS_FILE ($(load_patterns | wc -l) 件)" \
     || echo "patterns: $PATTERNS_FILE (未作成 → 全て素通し)"
-  for h in pre-commit pre-push; do
+  for h in pre-commit commit-msg pre-push; do
     if [ -f "$root/.git/hooks/$h" ] && grep -qF "$MARK_BEGIN" "$root/.git/hooks/$h"; then
       echo "hook $h: 導入済み"
     else
