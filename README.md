@@ -137,6 +137,28 @@ PRIVATE_LINT=off git commit ...                     # 一時無効化（--no-ver
 
 履歴の書き換え・修復はしない (検出のみ)。ヒットした場合は履歴書き換え or GitHub Support 案件。
 
+### 既知検出の黙認 (audit-ignore)
+
+「既に公開済みで履歴書き換えはしない」と判断済みの `(history)` 検出は指紋ファイルで黙認できる (gitleaks の `.gitleaksignore` / detect-secrets baseline に相当)。同じ既知検出が毎回のauditに出続けて新規検出が埋もれる ("オオカミ少年" 化) のを防ぐため。
+
+```
+~/.config/private-lint/audit-ignore    # 1行1指紋、# コメント・空行可
+```
+
+指紋の書式は `<sha7以上>:<file>`:
+
+```
+# 例: 過去の公開済みリークをここで黙認
+abcdef1:docs/legacy.md
+1234567890ab:src/old.py
+```
+
+- **repoにはcommitしない**。黙認リスト自体が「ここに機密が入っている」というポインタになる (`patterns` と同じ思想でマシンローカルにだけ置く)
+- **行番号は含めない**。rebase / cherry-pick で行番号は容易にズレるため、指紋は「どのコミットの・どのファイル」までに留める
+- 適用対象は `(history <sha7>)` 検出のみ。`(repo-name)` / `(remote-url)` / `(worktree)` は現在進行形の露出なので baseline で黙認させない (混入を放置する運用に倒さないため)
+- 一致で除外されたら summary 末尾に `(baseline で黙認: N件)` が出る (黙って通すと存在に気付けない)
+- テスト隔離用に env override `PRIVATE_LINT_AUDIT_IGNORE` を尊重
+
 ## テスト
 
 ```bash
